@@ -1,0 +1,476 @@
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from typing import Mapping
+
+import numpy as np
+
+from fpe.alpha.composite import CompositeAlphaRow, synthesize_composite_alpha
+from fpe.alpha.horizon import HorizonMergeMode
+from fpe.kernel.contracts import (
+    AuditResult,
+    CostModelSnapshot,
+    DecisionLevel,
+    Diagnostic,
+    PortfolioState,
+    RiskModelSnapshot,
+    RunContext,
+    RunStatus,
+    Severity,
+    StrategyReleaseSet,
+    TradingRestrictions,
+    ValidationResult,
+)
+from fpe.kernel.contracts.alpha import AlphaRow
+from fpe.kernel.decision_spi import DecisionInputs
+from fpe.kernel.diagnostics import DiagnosticCode, make_diagnostic
+from fpe.kernel.errors import AuditFailure, ModelBlocked
+from fpe.kernel.hashing import quantize_float
+from fpe.kernel.policy import CompiledPolicy, FallbackStage, StockTargetPolicy
+from fpe.packs.market_context_v1.applicability import (
+    ApplicabilityFactors,
+    ApplicabilityResult,
+    compute_applicability,
+)
+from fpe.packs.stock_target_v1.netting import suggest_cancellations
+from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
+from fpe.packs.stock_target_v1.types import StockTargetRow, StockTargetSolution
+
+_COMPONENT_ID = "fpe.decision.stock_target"
+_MIN_RISK_MODEL_COVERAGE_FOR_WARNING = 0.95
+_MIN_RISK_MODEL_COVERAGE_FOR_BLOCK = 0.5
+
+
+def _default_applicability_factors(alpha_rows: list[AlphaRow]) -> ApplicabilityFactors:
+    """MVP placeholder (implementation-plan.md batch 5 note): this repo has
+    no live MarketStateSnapshot data source, so regime_match and
+    evidence_strength cannot be computed from real market/evidence data
+    yet — they default to 1.0 (no penalty), and only live_calibration/
+    model_uncertainty are derived from the Alpha provider's own declared
+    confidence. Wiring a real market_context_v1 data source replaces this
+    function's body, not its callers."""
+    confidence = max((row.confidence for row in alpha_rows), default=0.0)
+    return ApplicabilityFactors(
+        evidence_strength=1.0,
+        regime_match=1.0,
+        live_calibration=confidence,
+        degradation=0.0,
+        capacity_factor=1.0,
+        model_uncertainty=1.0 - confidence,
+        evidence_sample_size=100,
+    )
+
+
+def _compute_applicability_map(
+    release_set: StrategyReleaseSet, alpha_rows: tuple[AlphaRow, ...]
+) -> dict[str, ApplicabilityResult]:
+    rows_by_strategy: dict[str, list[AlphaRow]] = {}
+    for row in alpha_rows:
+        rows_by_strategy.setdefault(row.strategy_id, []).append(row)
+    results: dict[str, ApplicabilityResult] = {}
+    for strategy_id, release in release_set.releases.items():
+        factors = _default_applicability_factors(rows_by_strategy.get(strategy_id, []))
+        results[strategy_id] = compute_applicability(release, factors)
+    return results
+
+
+def _build_problem_data(
+    *,
+    universe: tuple[str, ...],
+    composite_rows: Mapping[str, CompositeAlphaRow],
+    portfolio_state: PortfolioState,
+    risk_model: RiskModelSnapshot,
+    cost_model: CostModelSnapshot,
+    restrictions: TradingRestrictions,
+    policy: StockTargetPolicy,
+) -> StockTargetProblemData:
+    n = len(universe)
+    alpha = np.zeros(n)
+    composite_variance = np.zeros(n)
+    current = np.zeros(n)
+    sellable = np.zeros(n)
+    caps = np.full(n, policy.default_max_position_weight)
+    buy_allowed = np.ones(n, dtype=bool)
+    sell_allowed = np.ones(n, dtype=bool)
+    participation_cap = np.full(n, restrictions.max_participation_rate)
+    linear_cost = np.zeros(n)
+    quad_cost = np.zeros(n)
+    sell_tax = cost_model.sell_tax_rate
+
+    for i, symbol in enumerate(universe):
+        row = composite_rows.get(symbol)
+        if row is not None:
+            alpha[i] = row.composite_return
+            composite_variance[i] = row.composite_variance
+        current[i] = portfolio_state.effective_weight(symbol)
+        sellable[i] = portfolio_state.sellable_weight(symbol)
+        restriction = restrictions.for_symbol(symbol)
+        buy_allowed[i] = restriction.buy_allowed
+        sell_allowed[i] = restriction.sell_allowed
+        try:
+            cost_params = cost_model.params_for(symbol)
+        except Exception:  # noqa: BLE001 - fall back to a conservative zero-ADV block below
+            cost_params = None
+        if cost_params is not None:
+            linear_cost[i] = cost_model.commission_rate + cost_params.spread_bps / 1e4
+            adv = max(cost_params.adv_currency, 1.0)
+            quad_cost[i] = (
+                cost_params.impact_coefficient * cost_params.daily_volatility * portfolio_state.nav / adv
+            )
+            participation_cap[i] = min(
+                participation_cap[i], restrictions.max_participation_rate * adv / portfolio_state.nav
+            )
+        else:
+            # No cost data for this symbol: block new trading, only allow holding.
+            buy_allowed[i] = False
+            sell_allowed[i] = sell_allowed[i] and False
+
+    max_total_allocation = min(1.0 - policy.min_cash, restrictions.max_gross)
+    return StockTargetProblemData(
+        symbols=universe,
+        alpha=alpha,
+        composite_variance=composite_variance,
+        current=current,
+        sellable=sellable,
+        caps=caps,
+        buy_allowed=buy_allowed,
+        sell_allowed=sell_allowed,
+        participation_cap=participation_cap,
+        exposures=np.asarray(risk_model.exposures, dtype=float),
+        factor_covariance=np.asarray(risk_model.factor_covariance, dtype=float),
+        specific_variance=np.asarray(risk_model.specific_variance, dtype=float),
+        linear_cost=linear_cost,
+        sell_tax=sell_tax,
+        quad_cost=quad_cost,
+        max_total_allocation=max_total_allocation,
+        max_turnover=restrictions.max_turnover,
+    )
+
+
+def _self_audit(
+    weights: np.ndarray,
+    data: StockTargetProblemData,
+    *,
+    tolerance: float,
+) -> dict[str, object]:
+    violations: list[str] = []
+    if not np.isfinite(weights).all():
+        violations.append("NON_FINITE_WEIGHT")
+    if float(weights.min(initial=0.0)) < -tolerance:
+        violations.append("NEGATIVE_WEIGHT")
+    total = float(weights.sum())
+    if total > data.max_total_allocation + tolerance:
+        violations.append("TOTAL_ALLOCATION_EXCEEDED")
+    over_cap = np.where(weights > data.caps + tolerance)[0]
+    for index in over_cap:
+        violations.append(f"POSITION_CAP_EXCEEDED:{data.symbols[index]}")
+    turnover = np.abs(weights - data.current)
+    if float(turnover.sum()) > data.max_turnover + tolerance:
+        violations.append("TURNOVER_EXCEEDED")
+    sells = np.clip(data.current - weights, 0.0, None)
+    over_sellable = np.where(sells > data.sellable + tolerance)[0]
+    for index in over_sellable:
+        violations.append(f"OVERSOLD_BEYOND_SELLABLE:{data.symbols[index]}")
+    buys = np.clip(weights - data.current, 0.0, None)
+    blocked_buys = np.where((~data.buy_allowed) & (buys > tolerance))[0]
+    for index in blocked_buys:
+        violations.append(f"BUY_NOT_ALLOWED:{data.symbols[index]}")
+    blocked_sells = np.where((~data.sell_allowed) & (sells > tolerance))[0]
+    for index in blocked_sells:
+        violations.append(f"SELL_NOT_ALLOWED:{data.symbols[index]}")
+    if violations:
+        raise AuditFailure(",".join(violations))
+    return {
+        "schema_version": "post_solve_audit/1.0",
+        "status": "PASS",
+        "total_allocation": total,
+        "total_turnover": float(turnover.sum()),
+    }
+
+
+class StockTargetModel:
+    plugin_id = "fpe.decision.stock_target"
+    plugin_version = "1.0.0"
+    decision_level = DecisionLevel.STOCK_TARGET
+
+    def _load(self, inputs: DecisionInputs):
+        release_set = inputs.require("strategy_release", StrategyReleaseSet)
+        alpha_rows = inputs.require("alpha", tuple)
+        portfolio_state = inputs.require("portfolio_state", PortfolioState)
+        risk_model = inputs.require("risk_model", RiskModelSnapshot)
+        cost_model = inputs.require("cost_model", CostModelSnapshot)
+        restrictions = inputs.require("restrictions", TradingRestrictions)
+        return release_set, alpha_rows, portfolio_state, risk_model, cost_model, restrictions
+
+    def validate_inputs(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> ValidationResult:
+        _, _, portfolio_state, risk_model, _, _ = self._load(inputs)
+        diagnostics: list[Diagnostic] = []
+        held_symbols = set(portfolio_state.holdings)
+        universe = set(risk_model.symbols)
+        uncovered = sorted(held_symbols - universe)
+        if uncovered:
+            return ValidationResult(
+                ok=False,
+                diagnostics=(
+                    make_diagnostic(
+                        DiagnosticCode.RISK_MODEL_COVERAGE_LOW,
+                        component_id=_COMPONENT_ID,
+                        message=f"risk model does not cover currently held symbols: {uncovered}",
+                        severity=Severity.BLOCK,
+                    ),
+                ),
+            )
+        if risk_model.coverage_ratio < _MIN_RISK_MODEL_COVERAGE_FOR_BLOCK:
+            return ValidationResult(
+                ok=False,
+                diagnostics=(
+                    make_diagnostic(
+                        DiagnosticCode.RISK_MODEL_COVERAGE_LOW,
+                        component_id=_COMPONENT_ID,
+                        message=f"risk model coverage {risk_model.coverage_ratio:.2f} below minimum",
+                        severity=Severity.BLOCK,
+                    ),
+                ),
+            )
+        if risk_model.coverage_ratio < _MIN_RISK_MODEL_COVERAGE_FOR_WARNING:
+            diagnostics.append(
+                make_diagnostic(
+                    DiagnosticCode.RISK_MODEL_COVERAGE_LOW,
+                    component_id=_COMPONENT_ID,
+                    message=f"risk model coverage {risk_model.coverage_ratio:.2f} is reduced",
+                    overrides=policy.diagnostic_severity_overrides,
+                )
+            )
+        return ValidationResult(ok=True, diagnostics=tuple(diagnostics))
+
+    def optimize(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> StockTargetSolution:
+        release_set, alpha_rows, portfolio_state, risk_model, cost_model, restrictions = self._load(inputs)
+        stock_policy: StockTargetPolicy = policy.extension
+        applicability = _compute_applicability_map(release_set, alpha_rows)
+        merge_mode = HorizonMergeMode(stock_policy.horizon_merge_mode)
+        composite = synthesize_composite_alpha(
+            alpha_rows,
+            applicability,
+            target_horizon_days=stock_policy.decision_horizon_days,
+            merge_mode=merge_mode,
+            correlation_inflation=stock_policy.correlation_inflation,
+        )
+        universe = risk_model.symbols
+        composite_by_symbol = {row.symbol: row for row in composite if row.symbol in universe}
+        dropped = sorted(row.symbol for row in composite if row.symbol not in universe)
+
+        data = _build_problem_data(
+            universe=universe,
+            composite_rows=composite_by_symbol,
+            portfolio_state=portfolio_state,
+            risk_model=risk_model,
+            cost_model=cost_model,
+            restrictions=restrictions,
+            policy=stock_policy,
+        )
+        outcome = solve_stock_target(data, stock_policy)
+
+        precision = policy.decision_precision.weight
+        weights = np.asarray([quantize_float(float(w), precision) for w in outcome.weights])
+        audit = _self_audit(weights, data, tolerance=policy.audit_tolerance.absolute)
+
+        rows = []
+        target_deltas: dict[str, float] = {}
+        for i, symbol in enumerate(universe):
+            delta = weights[i] - data.current[i]
+            target_deltas[symbol] = delta
+            reason = "SOLVED"
+            if symbol not in composite_by_symbol:
+                reason = "NO_ALPHA_HOLD_OR_TRIM"
+            rows.append(
+                StockTargetRow(
+                    symbol=symbol,
+                    target_weight=float(weights[i]),
+                    current_weight=float(data.current[i]),
+                    delta_weight=float(delta),
+                    reason=reason,
+                )
+            )
+        cancel_suggestions = suggest_cancellations(portfolio_state, target_deltas)
+
+        expected_alpha = float(data.alpha @ weights)
+        factor_exposure = data.exposures.T @ weights
+        risk_variance = float(
+            factor_exposure @ data.factor_covariance @ factor_exposure
+            + np.sum(data.specific_variance * weights**2)
+        )
+        cash_weight = quantize_float(max(0.0, 1.0 - float(weights.sum())), precision)
+
+        diagnostics = tuple(
+            make_diagnostic(
+                DiagnosticCode.ALPHA_EXTRAPOLATED,
+                component_id=_COMPONENT_ID,
+                message=f"composite alpha for {symbol} dropped: not in risk model universe",
+                overrides=policy.diagnostic_severity_overrides,
+            )
+            for symbol in dropped
+        )
+
+        return StockTargetSolution(
+            status=RunStatus.OPTIMAL,
+            rows=tuple(rows),
+            cancel_suggestions=cancel_suggestions,
+            cash_weight=cash_weight,
+            expected_alpha=expected_alpha,
+            predicted_risk=math.sqrt(max(risk_variance, 0.0)),
+            predicted_cost=float(
+                data.linear_cost @ np.abs(weights - data.current)
+                + data.sell_tax * np.clip(data.current - weights, 0.0, None).sum()
+            ),
+            objective_value=outcome.objective_value,
+            solver_metadata={
+                "backend": outcome.solver_name,
+                "status": outcome.status,
+                "iterations": outcome.iterations,
+                "universe_size": len(universe),
+            },
+            audit=audit,
+            diagnostics=diagnostics,
+        )
+
+    def audit(
+        self, solution: StockTargetSolution, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> AuditResult:
+        release_set, alpha_rows, portfolio_state, risk_model, cost_model, restrictions = self._load(inputs)
+        stock_policy: StockTargetPolicy = policy.extension
+        applicability = _compute_applicability_map(release_set, alpha_rows)
+        merge_mode = HorizonMergeMode(stock_policy.horizon_merge_mode)
+        composite = synthesize_composite_alpha(
+            alpha_rows,
+            applicability,
+            target_horizon_days=stock_policy.decision_horizon_days,
+            merge_mode=merge_mode,
+            correlation_inflation=stock_policy.correlation_inflation,
+        )
+        universe = risk_model.symbols
+        composite_by_symbol = {row.symbol: row for row in composite if row.symbol in universe}
+        data = _build_problem_data(
+            universe=universe,
+            composite_rows=composite_by_symbol,
+            portfolio_state=portfolio_state,
+            risk_model=risk_model,
+            cost_model=cost_model,
+            restrictions=restrictions,
+            policy=stock_policy,
+        )
+        weights = np.asarray([row.target_weight for row in solution.rows], dtype=float)
+        try:
+            detail = _self_audit(weights, data, tolerance=policy.audit_tolerance.absolute)
+        except AuditFailure as exc:
+            return AuditResult(status="AUDIT_FAILED", violations=tuple(str(exc).split(",")))
+        return AuditResult(status="PASS", violations=(), detail=detail)
+
+    def fallback_solution(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy, stage: FallbackStage
+    ) -> StockTargetSolution:
+        release_set, alpha_rows, portfolio_state, risk_model, cost_model, restrictions = self._load(inputs)
+        stock_policy: StockTargetPolicy = policy.extension
+        precision = policy.decision_precision.weight
+        universe = risk_model.symbols
+
+        if stage.objective == "CASH":
+            factor = 0.0
+        elif stage.objective == "RISK_REDUCING_ONLY_TRADES":
+            factor = float(stage.overrides.get("derisk_factor", 0.5))
+        elif stage.objective == "MINIMIZE_DEVIATION_FROM_CURRENT":
+            factor = 1.0
+        else:
+            raise ModelBlocked(f"StockTargetModel has no fallback_solution for objective {stage.objective!r}")
+
+        rows = []
+        target_deltas: dict[str, float] = {}
+        weights = np.zeros(len(universe))
+        for i, symbol in enumerate(universe):
+            current = portfolio_state.effective_weight(symbol)
+            target = quantize_float(current * factor, precision)
+            weights[i] = target
+            delta = target - current
+            target_deltas[symbol] = delta
+            rows.append(
+                StockTargetRow(
+                    symbol=symbol,
+                    target_weight=target,
+                    current_weight=current,
+                    delta_weight=delta,
+                    reason=f"FALLBACK_{stage.objective}",
+                )
+            )
+        cancel_suggestions = suggest_cancellations(portfolio_state, target_deltas)
+        cash_weight = quantize_float(max(0.0, 1.0 - float(weights.sum())), precision)
+
+        applicability = _compute_applicability_map(release_set, alpha_rows)
+        merge_mode = HorizonMergeMode(stock_policy.horizon_merge_mode)
+        composite = synthesize_composite_alpha(
+            alpha_rows,
+            applicability,
+            target_horizon_days=stock_policy.decision_horizon_days,
+            merge_mode=merge_mode,
+            correlation_inflation=stock_policy.correlation_inflation,
+        )
+        composite_by_symbol = {row.symbol: row for row in composite if row.symbol in universe}
+        alpha_vector = np.asarray(
+            [composite_by_symbol[s].composite_return if s in composite_by_symbol else 0.0 for s in universe]
+        )
+        exposures = np.asarray(risk_model.exposures, dtype=float)
+        factor_covariance = np.asarray(risk_model.factor_covariance, dtype=float)
+        specific_variance = np.asarray(risk_model.specific_variance, dtype=float)
+        factor_exposure = exposures.T @ weights
+        risk_variance = float(
+            factor_exposure @ factor_covariance @ factor_exposure + np.sum(specific_variance * weights**2)
+        )
+
+        data = _build_problem_data(
+            universe=universe,
+            composite_rows=composite_by_symbol,
+            portfolio_state=portfolio_state,
+            risk_model=risk_model,
+            cost_model=cost_model,
+            restrictions=restrictions,
+            policy=stock_policy,
+        )
+        audit = _self_audit(weights, data, tolerance=policy.audit_tolerance.absolute)
+
+        return StockTargetSolution(
+            status=RunStatus.ANCHOR_FALLBACK,
+            rows=tuple(rows),
+            cancel_suggestions=cancel_suggestions,
+            cash_weight=cash_weight,
+            expected_alpha=float(alpha_vector @ weights),
+            predicted_risk=math.sqrt(max(risk_variance, 0.0)),
+            predicted_cost=0.0,
+            objective_value=0.0,
+            solver_metadata={"fallback_objective": stage.objective, "fallback_factor": factor},
+            audit=audit,
+            diagnostics=(),
+        )
+
+    def apply_stage_overrides(
+        self, policy: CompiledPolicy, overrides: Mapping[str, float]
+    ) -> StockTargetPolicy:
+        stock_policy: StockTargetPolicy = policy.extension
+        values = dict(overrides)
+        updates: dict[str, float] = {}
+        if "risk_aversion_multiplier" in values:
+            base = stock_policy.risk_aversion or 1e-3
+            updates["risk_aversion"] = base * float(values["risk_aversion_multiplier"])
+        if "uncertainty_penalty_multiplier" in values:
+            base = stock_policy.uncertainty_penalty or 1e-3
+            updates["uncertainty_penalty"] = base * float(values["uncertainty_penalty_multiplier"])
+        if "max_turnover_multiplier" in values:
+            # max_turnover lives on TradingRestrictions (a hard input, not Policy);
+            # StockTargetPolicy has no field to tighten here, so this key is a no-op
+            # for this Pack, same as max_turnover_multiplier is for STRATEGY_BUDGET.
+            pass
+        if not updates:
+            return stock_policy
+        return replace(stock_policy, **updates)

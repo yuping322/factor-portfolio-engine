@@ -14,6 +14,7 @@ from fpe.adapters.short_alpha import build_decision_candidate, build_short_alpha
 from fpe.adapters.yaml_io import load_yaml_mapping, write_yaml
 from fpe.application.run_spec import RunSpec, load_run_spec
 from fpe.audit.constraints import independent_audit_strategy_budget
+from fpe.audit.constraints_stock_target import independent_audit_stock_target
 from fpe.audit.data_quality import audit_strategy_dataset_quality
 from fpe.kernel.artifacts import LocalRunStore
 from fpe.kernel.contracts import AuditResult, DecisionLevel, DecisionSolution, Diagnostic
@@ -25,7 +26,6 @@ from fpe.kernel.errors import (
     DataBlocked,
     Infeasible,
     ModelBlocked,
-    NotImplementedMode,
     SolverFailure,
 )
 from fpe.kernel.hashing import sha256_file, sha256_json
@@ -76,8 +76,6 @@ def _context_payload(spec: RunSpec) -> dict[str, Any]:
 
 def prepare(run_spec_path: Path) -> PreparedRun:
     spec = load_run_spec(run_spec_path)
-    if spec.context.decision_level is DecisionLevel.STOCK_TARGET:
-        raise NotImplementedMode("STOCK_TARGET is contract-reserved but not implemented in release 0.1.0")
     policy = compile_policy(load_yaml_mapping(spec.policy.path))
     if policy.decision_level is not spec.context.decision_level:
         raise ContractError("RunSpec and policy decision_level do not match")
@@ -148,20 +146,38 @@ def prepare(run_spec_path: Path) -> PreparedRun:
 
 
 def _run_independent_audit(prepared: PreparedRun, solution: DecisionSolution) -> AuditResult | None:
-    """The actual publish gate (W-X-4), distinct from the Pack's own
-    DecisionModel.audit(). Only wired up for STRATEGY_BUDGET today; P3 adds
-    STOCK_TARGET's own independent auditor (W-P3-8) the same way."""
-    ref = prepared.spec.inputs.get("strategy_returns")
-    if ref is None or not isinstance(prepared.loaded.get("strategy_returns"), ShortAlphaStrategyInputs):
-        return None
-    allocations = solution.decision_payload()["allocations"]
-    return independent_audit_strategy_budget(
-        allocations=tuple(allocations),
-        bundle_dir=ref.paths["bundle"],
-        role_evidence_path=ref.paths["role_evidence"],
-        policy=prepared.policy.extension,
-        tolerance=prepared.policy.audit_tolerance.absolute,
-    )
+    """The actual publish gate (W-X-4/W-P3-8), distinct from the Pack's own
+    DecisionModel.audit(). Dispatches by decision_level; a Pack with no
+    independent auditor wired here simply gets no independent gate (only
+    its own self-audit applies)."""
+    if prepared.spec.context.decision_level is DecisionLevel.STRATEGY_BUDGET:
+        ref = prepared.spec.inputs.get("strategy_returns")
+        if ref is None or not isinstance(prepared.loaded.get("strategy_returns"), ShortAlphaStrategyInputs):
+            return None
+        allocations = solution.decision_payload()["allocations"]
+        return independent_audit_strategy_budget(
+            allocations=tuple(allocations),
+            bundle_dir=ref.paths["bundle"],
+            role_evidence_path=ref.paths["role_evidence"],
+            policy=prepared.policy.extension,
+            tolerance=prepared.policy.audit_tolerance.absolute,
+        )
+    if prepared.spec.context.decision_level is DecisionLevel.STOCK_TARGET:
+        portfolio_ref = prepared.spec.inputs.get("portfolio_state")
+        restrictions_ref = prepared.spec.inputs.get("restrictions")
+        if portfolio_ref is None or restrictions_ref is None:
+            return None
+        rows = solution.decision_payload().get("rows")
+        if rows is None:
+            return None
+        return independent_audit_stock_target(
+            rows=tuple(rows),
+            portfolio_state_path=portfolio_ref.primary_path,
+            restrictions_path=restrictions_ref.primary_path,
+            policy=prepared.policy.extension,
+            tolerance=prepared.policy.audit_tolerance.absolute,
+        )
+    return None
 
 
 def _solve_with_fallback_ladder(

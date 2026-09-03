@@ -151,7 +151,10 @@ def _compile_staleness(raw: Mapping[str, Any]) -> StalenessPolicy:
 
 
 def _compile_audit_tolerance(raw: Mapping[str, Any], solver_eps: float | None) -> AuditTolerance:
-    absolute = float(raw.get("absolute", 1e-7))
+    # 1e-5 by default: an order of magnitude looser than a typical solver's own
+    # convergence tolerance (SLSQP ~1e-10, OSQP ~1e-6), so solver noise never
+    # reads as an audit violation while still catching real constraint breaches.
+    absolute = float(raw.get("absolute", 1e-5))
     if absolute <= 0:
         raise PolicyError("audit_tolerance.absolute must be positive")
     if solver_eps is not None and absolute <= solver_eps:
@@ -373,3 +376,135 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
 
 
 register_policy_compiler(DecisionLevel.STRATEGY_BUDGET, compile_strategy_budget_policy)
+
+
+# --------------------------------------------------------------------------
+# STOCK_TARGET extension (P3, implementation-plan.md W-P3-14).
+# --------------------------------------------------------------------------
+
+_ALLOWED_HORIZON_MERGE_MODES = ("SELECT_NEAREST", "INVERSE_VARIANCE_WEIGHTED")
+_ALLOWED_SOLVER_BACKENDS = ("OSQP", "CLARABEL")
+
+
+@dataclass(frozen=True)
+class StockTargetSolverPolicy:
+    backend: str = "OSQP"
+    max_iterations: int = 4000
+    eps_abs: float = 1e-6
+    eps_rel: float = 1e-6
+
+    @property
+    def tolerance(self) -> float:
+        # Alias so the common section's audit-tolerance-vs-solver-eps cross
+        # check (compile_policy) engages the same way it does for
+        # STRATEGY_BUDGET's SolverPolicy.tolerance.
+        return self.eps_abs
+
+
+@dataclass(frozen=True)
+class StockTargetPolicy:
+    schema_version: str
+    decision_level: DecisionLevel
+    decision_horizon_days: int
+    risk_aversion: float
+    uncertainty_penalty: float
+    turnover_penalty: float
+    correlation_inflation: float
+    min_cash: float
+    default_max_position_weight: float
+    horizon_merge_mode: str
+    solver: StockTargetSolverPolicy = field(default_factory=StockTargetSolverPolicy)
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    sha256: str = ""
+
+
+def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
+    if str(raw.get("schema_version")) != "portfolio_policy/1.0":
+        raise PolicyError("unsupported policy schema; expected portfolio_policy/1.0")
+    try:
+        decision_level = DecisionLevel(str(raw.get("decision_level")))
+    except ValueError as exc:
+        raise PolicyError("decision_level must be STRATEGY_BUDGET or STOCK_TARGET") from exc
+    if decision_level is not DecisionLevel.STOCK_TARGET:
+        raise PolicyError("this compiler only supports STOCK_TARGET")
+
+    objective = dict(raw.get("objective") or {})
+    constraints = dict(raw.get("constraints") or {})
+    solver_raw = dict(raw.get("solver") or {})
+
+    decision_horizon_days = int(raw.get("decision_horizon_days", 5))
+    if decision_horizon_days <= 0:
+        raise PolicyError("decision_horizon_days must be positive")
+    risk_aversion = float(objective.get("risk_aversion", 4.0))
+    uncertainty_penalty = float(objective.get("uncertainty_penalty", 1.0))
+    turnover_penalty = float(objective.get("turnover_penalty", 0.0))
+    correlation_inflation = float(objective.get("correlation_inflation", 1.0))
+    for name, value in (
+        ("risk_aversion", risk_aversion),
+        ("uncertainty_penalty", uncertainty_penalty),
+        ("turnover_penalty", turnover_penalty),
+    ):
+        if value < 0:
+            raise PolicyError(f"{name} must be non-negative")
+    if correlation_inflation < 1.0:
+        raise PolicyError(
+            "correlation_inflation must be >= 1.0 (it can only widen, never narrow, uncertainty)"
+        )
+
+    min_cash = float(constraints.get("min_cash", 0.2))
+    default_max_position_weight = float(constraints.get("default_max_position_weight", 0.05))
+    if not 0.0 <= min_cash <= 1.0:
+        raise PolicyError("min_cash must be in [0, 1]")
+    if not 0.0 < default_max_position_weight <= 1.0:
+        raise PolicyError("default_max_position_weight must be in (0, 1]")
+
+    horizon_merge_mode = str(raw.get("horizon_merge_mode", "SELECT_NEAREST"))
+    if horizon_merge_mode not in _ALLOWED_HORIZON_MERGE_MODES:
+        raise PolicyError(f"unsupported horizon_merge_mode: {horizon_merge_mode}")
+
+    backend = str(solver_raw.get("backend", "OSQP"))
+    if backend not in _ALLOWED_SOLVER_BACKENDS:
+        raise PolicyError(f"unsupported solver backend: {backend}")
+    solver = StockTargetSolverPolicy(
+        backend=backend,
+        max_iterations=int(solver_raw.get("max_iterations", 4000)),
+        eps_abs=float(solver_raw.get("eps_abs", 1e-6)),
+        eps_rel=float(solver_raw.get("eps_rel", 1e-6)),
+    )
+
+    normalized = {
+        "schema_version": "portfolio_policy/1.0",
+        "decision_level": decision_level.value,
+        "decision_horizon_days": decision_horizon_days,
+        "risk_aversion": risk_aversion,
+        "uncertainty_penalty": uncertainty_penalty,
+        "turnover_penalty": turnover_penalty,
+        "correlation_inflation": correlation_inflation,
+        "min_cash": min_cash,
+        "default_max_position_weight": default_max_position_weight,
+        "horizon_merge_mode": horizon_merge_mode,
+        "solver": {
+            "backend": solver.backend,
+            "max_iterations": solver.max_iterations,
+            "eps_abs": solver.eps_abs,
+            "eps_rel": solver.eps_rel,
+        },
+    }
+    return StockTargetPolicy(
+        schema_version="portfolio_policy/1.0",
+        decision_level=decision_level,
+        decision_horizon_days=decision_horizon_days,
+        risk_aversion=risk_aversion,
+        uncertainty_penalty=uncertainty_penalty,
+        turnover_penalty=turnover_penalty,
+        correlation_inflation=correlation_inflation,
+        min_cash=min_cash,
+        default_max_position_weight=default_max_position_weight,
+        horizon_merge_mode=horizon_merge_mode,
+        solver=solver,
+        raw=normalized,
+        sha256=sha256_json(normalized),
+    )
+
+
+register_policy_compiler(DecisionLevel.STOCK_TARGET, compile_stock_target_policy)

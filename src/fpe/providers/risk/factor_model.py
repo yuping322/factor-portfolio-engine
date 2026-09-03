@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Mapping
+
+from fpe.kernel.contracts import RiskModelSnapshot, RunContext
+from fpe.kernel.errors import ContractError
+from fpe.kernel.hashing import sha256_file
+from fpe.kernel.temporal import SnapshotHeader
+from fpe.providers.base import InputKind, InputRef
+
+
+def _parse_datetime(value: Any, field_name: str) -> datetime:
+    text = str(value or "").replace("Z", "+00:00")
+    try:
+        result = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ContractError(f"{field_name} must be an ISO-8601 datetime") from exc
+    if result.tzinfo is None:
+        raise ContractError(f"{field_name} must include a timezone")
+    return result
+
+
+def load_risk_model(path: Path) -> RiskModelSnapshot:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get("schema_version") != "risk_model/1.0":
+        raise ContractError("risk model must use risk_model/1.0")
+    return RiskModelSnapshot(
+        as_of=_parse_datetime(raw.get("as_of"), "risk_model.as_of"),
+        known_at=_parse_datetime(raw.get("known_at"), "risk_model.known_at"),
+        symbols=tuple(raw["symbols"]),
+        factor_names=tuple(raw["factor_names"]),
+        exposures=raw["exposures"],
+        factor_covariance=raw["factor_covariance"],
+        specific_variance=raw["specific_variance"],
+        covered_symbols=tuple(raw.get("covered_symbols", raw["symbols"])),
+    )
+
+
+class RiskModelProvider:
+    provider_id = "fpe.providers.risk.factor_model"
+    provider_version = "1.0.0"
+    kind = InputKind.RISK_MODEL
+
+    def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
+        path = ref.primary_path
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return SnapshotHeader(
+            schema_version="risk_model/1.0",
+            source_id=f"risk_model:{ref.name}",
+            source_version="1.0",
+            as_of=_parse_datetime(raw.get("as_of"), "risk_model.as_of"),
+            known_at=_parse_datetime(raw.get("known_at"), "risk_model.known_at"),
+            valid_until=None,
+            sha256=sha256_file(path),
+        )
+
+    def load(self, ref: InputRef, context: RunContext, policy: Any) -> RiskModelSnapshot:
+        return load_risk_model(ref.primary_path)
+
+    def snapshot_plan(self, ref: InputRef) -> Mapping[Path, str]:
+        return {ref.primary_path: "input/risk_model.json"}
+
+    def resolved_input_paths(self, ref: InputRef) -> Mapping[str, str]:
+        return {"primary": "input/risk_model.json"}

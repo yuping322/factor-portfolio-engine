@@ -10,7 +10,7 @@ import yaml
 
 from fpe import PortfolioEngine
 from fpe.cli import main
-from fpe.kernel.errors import ContractError, DataBlocked, NotImplementedMode
+from fpe.kernel.errors import ContractError, DataBlocked
 
 
 def _write_yaml(path: Path, value: dict) -> None:
@@ -221,14 +221,16 @@ def test_replay_uses_snapshot_and_detects_tampering(tmp_path: Path) -> None:
         engine.replay("e2e", tmp_path / "runs")
 
 
-def test_stock_target_fails_closed(tmp_path: Path) -> None:
+def test_mismatched_run_spec_and_policy_decision_level_fails_closed(tmp_path: Path) -> None:
+    # As of batch 5, STOCK_TARGET is implemented (see test_stock_target_end_to_end.py
+    # for a real run); a RunSpec cannot simply declare a different decision_level
+    # than its policy file and expect it to be silently reconciled.
     run_spec = _fixture(tmp_path)
     raw = yaml.safe_load(run_spec.read_text(encoding="utf-8"))
     raw["decision_level"] = "STOCK_TARGET"
     _write_yaml(run_spec, raw)
-    with pytest.raises(NotImplementedMode) as captured:
+    with pytest.raises(ContractError, match="decision_level"):
         PortfolioEngine().validate(run_spec)
-    assert captured.value.code == "NOT_IMPLEMENTED_MODE"
 
 
 def test_cli_validate_and_optimize(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -6,7 +6,14 @@ registry, mirroring how packs/__init__.py registers decision models.
 
 from __future__ import annotations
 
-from fpe.providers import alpha, strategy  # noqa: F401  (registers built-in providers)
+from fpe.providers import (  # noqa: F401  (registers built-in providers)
+    alpha,
+    cost,
+    portfolio,
+    restrictions,
+    risk,
+    strategy,
+)
 from fpe.providers.base import freeze_providers
 
 freeze_providers()

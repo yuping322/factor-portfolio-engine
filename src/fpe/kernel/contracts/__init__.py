@@ -19,7 +19,11 @@ from fpe.kernel.contracts.common import (
     Severity,
     ValidationResult,
 )
+from fpe.kernel.contracts.cost import CostModelSnapshot, SymbolCostParams
 from fpe.kernel.contracts.market import IndicatorEstimate, MarketStateSnapshot
+from fpe.kernel.contracts.portfolio import Holding, PendingOrder, PortfolioState
+from fpe.kernel.contracts.restrictions import SymbolRestriction, TradingRestrictions
+from fpe.kernel.contracts.risk import RiskModelSnapshot
 from fpe.kernel.contracts.strategy import (
     ApprovedBounds,
     StrategyReleaseEntry,
@@ -30,17 +34,25 @@ from fpe.kernel.contracts.strategy import (
 __all__ = [
     "ApprovedBounds",
     "AuditResult",
+    "CostModelSnapshot",
     "DecisionLevel",
     "DecisionSolution",
     "Diagnostic",
     "FileReference",
+    "Holding",
     "IndicatorEstimate",
     "MarketStateSnapshot",
+    "PendingOrder",
+    "PortfolioState",
+    "RiskModelSnapshot",
     "RunContext",
     "RunStatus",
     "Severity",
     "StrategyReleaseEntry",
     "StrategyReleaseSet",
+    "SymbolCostParams",
+    "SymbolRestriction",
     "ThresholdCondition",
+    "TradingRestrictions",
     "ValidationResult",
 ]

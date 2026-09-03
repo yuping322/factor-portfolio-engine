@@ -16,14 +16,28 @@ benchmark, compatibility and fallback mode, but it is not a mandatory hard stage
 See [target system architecture](docs/architecture/target-system.md) and
 [ADR-0002: state-aware stock decision control plane](docs/decisions/0002-state-aware-stock-decision-control-plane.md).
 
-Implemented in the first milestone:
+Implemented:
 
-- stable run, policy, status, capability and artifact contracts;
-- immutable atomic Run Bundles and deterministic replay;
-- `STRATEGY_BUDGET` optimization with robust return, shrinkage covariance, empirical CVaR,
-  weight-change penalty, strategy/role caps and family exclusivity;
-- `short-alpha-admission` RunBundle input and `admission_config/1.1` output;
-- explicit `STOCK_TARGET` contract with fail-closed `NOT_IMPLEMENTED` behavior.
+- a decision-mode-agnostic kernel: generic named RunSpec inputs (`run_spec/2.0`, with `run_spec/1.0`
+  translated into the same shape), a `DecisionModel` SPI, and a capability registry dispatched by
+  `decision_level + plugin_id + plugin_version`;
+- immutable atomic Run Bundles, deterministic replay, and a decision hash that covers only the quantized
+  authoritative target, never solver internals;
+- a Policy-declared fallback ladder (tighten -> hold current -> de-risk -> cash) that can only ever
+  tighten a stage's constraints, enforced at compile time;
+- an independent, publish-gating auditor per decision level that re-parses raw input files rather than
+  trusting a Pack's own loaded objects;
+- `STRATEGY_BUDGET`: robust return, shrinkage covariance, empirical CVaR, weight-change penalty,
+  strategy/role caps and family exclusivity over `short-alpha-admission` RunBundle input, with
+  `admission_config/1.1` SAA output;
+- `STOCK_TARGET`: a convex (CVXPY/OSQP) stock-level optimizer over `StrategyRelease`, `AlphaSnapshot`,
+  `PortfolioState`, a factor `RiskModelSnapshot`, a linear+impact `CostModelSnapshot` and
+  `TradingRestrictions`, with pending-order-aware position sizing, cancel-suggestion netting, an
+  objective-decomposition attribution, and equal-weight/hold-current/cash baseline comparison.
+
+`STRATEGY_BUDGET` and `STOCK_TARGET` are mutually exclusive per Portfolio Release per
+[ADR-0001](docs/decisions/0001-portfolio-decision-ownership.md); `STOCK_TARGET` is the target production
+path, `STRATEGY_BUDGET` remains a supported governance/benchmark/fallback mode (ADR-0002).
 
 The optimizer never approves its own output. It emits a loadable SAA profile and a non-authoritative
 decision candidate; the existing admission/Paper governance remains authoritative.
@@ -43,8 +57,17 @@ uv run fpe optimize --run-spec examples/demo/run_spec.yaml
 uv run fpe replay --run-id demo_strategy_budget --publish-root examples/demo/runs
 ```
 
-Paths in a RunSpec are resolved relative to that RunSpec. The SAA output adapter requires an approved
-base profile and preserves its execution, period, data and portfolio settings.
+A `STOCK_TARGET` demo (six named inputs: `strategy_release`, `alpha`, `portfolio_state`, `risk_model`,
+`cost_model`, `restrictions`) follows the same shape:
+
+```bash
+uv run python scripts/create_stock_target_demo_inputs.py
+uv run fpe optimize --run-spec examples/demo_stock_target/run_spec.yaml
+uv run fpe replay --run-id demo_stock_target --publish-root examples/demo_stock_target/runs
+```
+
+Paths in a RunSpec are resolved relative to that RunSpec. The SAA output adapter (`STRATEGY_BUDGET` only)
+requires an approved base profile and preserves its execution, period, data and portfolio settings.
 
 Each successful run atomically publishes a self-contained immutable bundle:
 
@@ -59,15 +82,20 @@ runs/<run_id>/
 ```
 
 `replay` verifies every artifact hash and recomputes the decision from the snapshotted inputs. A changed
-artifact or changed decision fails closed. Release 0.1.0 implements `STRATEGY_BUDGET`; `STOCK_TARGET` is
-reserved in the stable contract and returns `NOT_IMPLEMENTED_MODE`.
+artifact or changed decision fails closed.
+
+`STOCK_TARGET`'s bundle additionally carries `audit/{temporal_audit.json,data_quality.json,
+constraint_audit.json}` alongside the shape above; `derived/` and full `solver/{problem_summary,
+sensitivity}.json` are not yet populated (see the implementation plan's P3/P4 notes).
 
 ## Current scope and target scope
 
-Release 0.1.0 is deliberately a strategy-budget milestone. It consumes historical strategy PnL and
-approved role evidence, chooses at most one version per strategy family, and emits strategy allocations.
-It does not yet ingest stock Alpha, holdings, a stock risk model, a transaction-cost model or execution
-feedback.
+`STOCK_TARGET`'s applicability computation currently defaults `regime_match` and `evidence_strength` to
+1.0 — this repository has no live market-data ingestion, so those two factors cannot yet be derived from
+real state; only `live_calibration`/`model_uncertainty` come from the Alpha provider's own declared
+confidence. It is also long-only (no short positions) and does not model sector/style/beta constraints or
+lot-size rounding, which remains SAA's execution-projection responsibility per ADR-0001. There is no
+execution feedback loop yet (P4).
 
 The planned system remains an offline/nearline decision engine rather than an order-management system:
 
