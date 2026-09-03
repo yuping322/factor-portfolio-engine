@@ -1226,3 +1226,36 @@ W-X-6 ────────────────────────�
 | `packs/strategy_budget_v1/model.py` | W-P0-2, W-X-4 | 实现三段 SPI；`_audit` 迁往独立审计器 |
 | `packs/strategy_budget_v1/model.py:317` | W-X-3 | 唯一的 `RunStatus.OPTIMAL` 产出点，接入降级阶梯 |
 | `tests/` | W-T-1..6 | 现有 8 个测试作为回归基线保留不改 |
+
+## 15. 实施状态（截至批次 8）
+
+批次 1–8 已全部完成并合入 `claude/target-system-architecture-rqgm9b`（8 个提交，193 个测试全部通过，
+`ruff` 与 `pyright` 均干净）。逐项状态：
+
+| 批次 | 范围 | 状态 | 备注 |
+|---|---|---|---|
+| 1 | W-O-1、W-X-1、W-X-2、W-X-6（基础） | 完成 | CI、`SnapshotHeader`/`assert_admissible`、诊断严重度分级、`quantize_float` |
+| 2 | W-P0-1..9 | 完成 | 内核与 `STRATEGY_BUDGET`/SAA 解耦；`run_spec/2.0`；迁移测试锚定 0.1.0 冻结产物 |
+| 3 | W-X-3、W-X-4、W-X-5（部分）、W-X-7 | 完成 | 降级阶梯执行器、独立审计器、数据质量审计、`audit/` 三件产物 |
+| 4 | W-P1-1..7、W-P2-1..5 | 完成 | `StrategyRelease`/`AlphaSnapshot` 契约与参考 Provider；六项市场指标；适用性模型 |
+| 5 | W-P3-1..14、W-X-8 | 完成 | `STOCK_TARGET` 端到端可跑（CVXPY/OSQP，long-only MVP）；独立审计器；归因；基线对比 |
+| 6 | W-P4-1..6、W-O-2..7 | 完成（工程项为本地参考实现） | 四层对账、幂等键、滑点；对象存储/运行索引为本地参考，非真实 S3/Postgres 部署 |
+| 7 | W-P5-1..5 | 完成 | 监控信号为独立可测函数；`dynamic_feedback_enabled` 开关经集成测试证明真实生效 |
+| 8 | W-P6-1..3 | 按设计**未激活** | 证据门禁通过测试验证；三个 P6 能力注册但因无真实 Paper 证据而拒绝运行，符合 ADR-0002 §6 |
+
+**本轮未做、需要真实基础设施或真实数据才能继续的部分**（不是遗漏，是本沙箱环境的真实边界）：
+
+- 真实 S3/MinIO 部署与真实凭据下的端到端验证（`storage/object_store.py` 的 `LocalFilesystemBackend`
+  是唯一被测试覆盖的 backend）；
+- 真实 PostgreSQL 部署（`storage/run_index.py` 的 schema 与状态机在 SQLite 上验证，未对照 Postgres）；
+- Docker 镜像的实际构建与在容器运行时中的验证（`Dockerfile` 未在本会话中 `docker build`）；
+- 任何真实市场数据源、真实 Paper/生产执行历史、真实 broker 连接——`market_context_v1` 的六个指标、
+  `execution/` 的四层对账与滑点计算、P5 的监控信号，全部是在合成/单元测试数据上验证正确的纯函数，
+  尚未接入真实数据流；
+- P6（多周期/成交概率/盘中重规划）按设计保持未激活，直到有真实 Paper 证据满足 `EvidenceRecord` 门禁。
+
+**建议的下一步**（如果继续投入）：
+1. 用真实 SAA 集成产出的历史数据替换 `scripts/create_stock_target_demo_inputs.py` 的合成数据，验证
+   `STOCK_TARGET` 在真实规模股票池（数百至数千标的）下的求解时间与数值稳定性；
+2. 为 `storage/object_store.py` 增加一个真实 S3/MinIO backend 实现并对照运行；
+3. 开始 Shadow/Paper 运行，为 P5 的监控信号积累真实输入，为未来评估 P6 门禁积累证据。
