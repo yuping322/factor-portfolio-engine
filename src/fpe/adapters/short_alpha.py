@@ -185,14 +185,15 @@ def load_strategy_dataset(
     metadata: dict[str, StrategyMetadata] = {}
     for sid in eligible_ids:
         spec = specs[sid]
-        version_values = selected.loc[selected["strategy_id"].eq(sid), "strategy_version"].astype(str).unique()
+        version_values = (
+            selected.loc[selected["strategy_id"].eq(sid), "strategy_version"].astype(str).unique()
+        )
         if len(version_values) != 1:
             raise DataBlocked(f"strategy has multiple versions in one RunBundle: {sid}")
         version = str(spec.get("strategy_version") or version_values[0])
         if version != str(version_values[0]):
             raise ContractError(
-                f"runtime spec and PnL strategy_version mismatch for {sid}: "
-                f"{version} != {version_values[0]}"
+                f"runtime spec and PnL strategy_version mismatch for {sid}: {version} != {version_values[0]}"
             )
         profile_row = base_index[sid]
         profile_version = profile_row.get("version")

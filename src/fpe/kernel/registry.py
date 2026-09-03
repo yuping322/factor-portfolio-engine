@@ -42,4 +42,3 @@ class CapabilityRegistry:
 
     def manifests(self) -> tuple[CapabilityManifest, ...]:
         return tuple(item[0] for item in sorted(self._items.values(), key=lambda item: item[0].plugin_id))
-

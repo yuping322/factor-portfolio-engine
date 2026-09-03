@@ -45,4 +45,3 @@ class InfrastructureError(FpeError):
 
 class NotImplementedMode(FpeError):
     code = "NOT_IMPLEMENTED_MODE"
-

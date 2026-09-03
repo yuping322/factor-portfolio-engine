@@ -90,9 +90,7 @@ def _verify_file(reference: FileReference, field: str) -> None:
         raise ContractError(f"{field} does not exist or is not a file: {reference.path}")
     actual = sha256_file(reference.path)
     if reference.expected_sha256 and actual != reference.expected_sha256:
-        raise ContractError(
-            f"{field} sha256 mismatch: expected {reference.expected_sha256}, got {actual}"
-        )
+        raise ContractError(f"{field} sha256 mismatch: expected {reference.expected_sha256}, got {actual}")
 
 
 def load_run_spec(path: Path) -> RunSpec:

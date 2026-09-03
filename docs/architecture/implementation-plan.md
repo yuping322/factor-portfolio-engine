@@ -153,13 +153,13 @@
 ```python
 @dataclass(frozen=True)
 class SnapshotHeader:
-    schema_version: str      # "alpha_snapshot/1.0"
-    source_id: str           # 逻辑数据源标识
-    source_version: str      # 该数据源的版本或模型版本
-    as_of: datetime          # 数据描述的市场时间
-    known_at: datetime       # 系统实际获得该信息的时间
+    schema_version: str  # "alpha_snapshot/1.0"
+    source_id: str  # 逻辑数据源标识
+    source_version: str  # 该数据源的版本或模型版本
+    as_of: datetime  # 数据描述的市场时间
+    known_at: datetime  # 系统实际获得该信息的时间
     valid_until: datetime | None
-    sha256: str              # 内容哈希，与文件哈希交叉校验
+    sha256: str  # 内容哈希，与文件哈希交叉校验
 ```
 
 统一校验入口：
@@ -261,8 +261,8 @@ fallback_ladder:
 class ConstraintAuditor(Protocol):
     def audit(
         self,
-        decision: DecisionArtifacts,      # 从落盘产物读回
-        raw_inputs: RawInputSnapshots,    # 审计器自行解析
+        decision: DecisionArtifacts,  # 从落盘产物读回
+        raw_inputs: RawInputSnapshots,  # 审计器自行解析
         policy: CompiledPolicy,
     ) -> AuditResult: ...
 ```
@@ -459,7 +459,7 @@ def resolve(
 class CompiledPolicy:
     schema_version: str
     decision_level: DecisionLevel
-    raw: Mapping[str, Any]     # 归一化后的完整策略
+    raw: Mapping[str, Any]  # 归一化后的完整策略
     sha256: str
     fallback_ladder: tuple[FallbackStage, ...]
     staleness: StalenessPolicy
@@ -798,7 +798,7 @@ pending_net_qty[i]  = Σ(买单剩余) - Σ(卖单剩余)
 **建模时不显式构造 n×n 的 Σ**（n 可达数千，稠密矩阵既慢又数值不稳）。CVXPY 中用因子形式：
 
 ```python
-f = B.T @ x                      # m 维因子暴露
+f = B.T @ x  # m 维因子暴露
 risk = cp.quad_form(f, F_psd) + cp.sum(cp.multiply(d, cp.square(x)))
 ```
 

@@ -180,9 +180,7 @@ class PortfolioEngine:
     ) -> tuple[RunSpec, StrategyBudgetPolicy, Any, dict[str, Any], dict[str, Any]]:
         spec = load_run_spec(path)
         if spec.context.decision_level is DecisionLevel.STOCK_TARGET:
-            raise NotImplementedMode(
-                "STOCK_TARGET is contract-reserved but not implemented in release 0.1.0"
-            )
+            raise NotImplementedMode("STOCK_TARGET is contract-reserved but not implemented in release 0.1.0")
         policy = compile_strategy_budget_policy(load_yaml_mapping(spec.policy.path))
         if policy.decision_level is not spec.context.decision_level:
             raise ContractError("RunSpec and policy decision_level do not match")

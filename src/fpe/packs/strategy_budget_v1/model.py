@@ -78,10 +78,7 @@ def _family_combinations(
         )
     if not choices:
         return (tuple(sorted(ungrouped)),)
-    return tuple(
-        tuple(sorted([*ungrouped, *selected]))
-        for selected in itertools.product(*choices)
-    )
+    return tuple(tuple(sorted([*ungrouped, *selected])) for selected in itertools.product(*choices))
 
 
 def _empirical_cvar(portfolio_returns: np.ndarray, alpha: float) -> float:
@@ -135,9 +132,7 @@ def _solve_candidate(
         mask = np.asarray(
             [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
         )
-        constraints.append(
-            {"type": "ineq", "fun": lambda x, mask=mask, cap=cap: cap - mask @ x[q_slice]}
-        )
+        constraints.append({"type": "ineq", "fun": lambda x, mask=mask, cap=cap: cap - mask @ x[q_slice]})
     for role, floor in sorted(policy.role_min_allocations.items()):
         mask = np.asarray(
             [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
@@ -286,7 +281,11 @@ class StrategyBudgetModel:
         for sid in dataset.strategy_ids:
             weight = selected_map.get(sid, 0.0)
             selected = weight > policy.selection_epsilon
-            reason = "SELECTED" if selected else ("FAMILY_NOT_SELECTED" if sid not in best.included_ids else "ZERO_OPTIMAL_WEIGHT")
+            reason = (
+                "SELECTED"
+                if selected
+                else ("FAMILY_NOT_SELECTED" if sid not in best.included_ids else "ZERO_OPTIMAL_WEIGHT")
+            )
             meta = dataset.metadata[sid]
             allocations.append(
                 AllocationRow(

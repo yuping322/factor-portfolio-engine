@@ -1,2 +1,1 @@
 """Versioned business capability packs."""
-

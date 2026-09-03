@@ -59,9 +59,7 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     max_total = float(constraints.get("max_total_allocation", 1.0 - min_cash))
     if abs(max_total - (1.0 - min_cash)) > 1e-9:
         raise PolicyError("max_total_allocation must equal 1 - min_cash")
-    role_floors = {
-        str(k): float(v) for k, v in dict(constraints.get("role_min_allocations") or {}).items()
-    }
+    role_floors = {str(k): float(v) for k, v in dict(constraints.get("role_min_allocations") or {}).items()}
     role_caps = {str(k): float(v) for k, v in dict(constraints.get("role_max_allocations") or {}).items()}
     allowed_roles = {"RETURN", "PROTECTION", "DIVERSIFICATION", "EXECUTION"}
     invalid_roles = sorted((set(role_floors) | set(role_caps)) - allowed_roles)
