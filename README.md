@@ -1,10 +1,20 @@
 # factor-portfolio-engine
 
-Independent, auditable portfolio-decision engine for `short-alpha-admission`.
+Auditable, state-aware portfolio decision control plane for medium- and low-frequency systematic
+investing. FPE consumes approved strategy releases and point-in-time portfolio, market, risk and cost
+snapshots, then publishes one authoritative portfolio-decision candidate that can be reproduced and
+independently reviewed.
 
 FPE is the sole owner of cross-strategy numerical portfolio optimization. SAA owns strategy
 admission, approval, execution feasibility, orders and accounting; it must not re-optimize an FPE
 release. See [ADR-0001: portfolio decision ownership](docs/decisions/0001-portfolio-decision-ownership.md).
+
+The target production path is stock-level decision making: approved strategies expose versioned,
+multi-horizon stock forecasts; FPE evaluates their current applicability and optimizes the account-level
+stock target under risk, cost and trading constraints. `STRATEGY_BUDGET` remains a supported governance,
+benchmark, compatibility and fallback mode, but it is not a mandatory hard stage before `STOCK_TARGET`.
+See [target system architecture](docs/architecture/target-system.md) and
+[ADR-0002: state-aware stock decision control plane](docs/decisions/0002-state-aware-stock-decision-control-plane.md).
 
 Implemented in the first milestone:
 
@@ -51,3 +61,24 @@ runs/<run_id>/
 `replay` verifies every artifact hash and recomputes the decision from the snapshotted inputs. A changed
 artifact or changed decision fails closed. Release 0.1.0 implements `STRATEGY_BUDGET`; `STOCK_TARGET` is
 reserved in the stable contract and returns `NOT_IMPLEMENTED_MODE`.
+
+## Current scope and target scope
+
+Release 0.1.0 is deliberately a strategy-budget milestone. It consumes historical strategy PnL and
+approved role evidence, chooses at most one version per strategy family, and emits strategy allocations.
+It does not yet ingest stock Alpha, holdings, a stock risk model, a transaction-cost model or execution
+feedback.
+
+The planned system remains an offline/nearline decision engine rather than an order-management system:
+
+- offline research and SAA governance approve strategy logic, versions and permitted operating bounds;
+- nearline FPE runs use immutable current snapshots to produce strategy budgets or stock targets;
+- online SAA execution applies only deterministic feasibility projection and hard risk controls, records
+  target/feasible/filled/actual positions separately, and returns execution feedback;
+- model and parameter changes are validated offline; nearline adaptation is limited to approved bounds.
+
+## Architecture documentation
+
+- [Target system architecture and delivery roadmap](docs/architecture/target-system.md)
+- [ADR-0001: portfolio decision ownership](docs/decisions/0001-portfolio-decision-ownership.md)
+- [ADR-0002: state-aware stock decision control plane](docs/decisions/0002-state-aware-stock-decision-control-plane.md)

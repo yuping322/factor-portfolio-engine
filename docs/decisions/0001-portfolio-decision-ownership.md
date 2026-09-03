@@ -88,3 +88,21 @@ FPE 只生成待审批候选，不得批准自身输出。SAA 只消费已批准
 - 当前版本只实现 `STRATEGY_BUDGET`；`STOCK_TARGET` 继续 fail-closed。
 - SAA 中早期提出本地股票优化器的计划均被本 ADR 取代。
 - 未来实现 `STOCK_TARGET` 时必须在 FPE 内完成，并通过版本化 Portfolio Release 交付给 SAA。
+
+## 后续架构澄清
+
+本 ADR 规定的是组合决策所有权和单一权威目标，不规定两个决策层必须按顺序串联，也不要求
+`STRATEGY_BUDGET` 成为 `STOCK_TARGET` 的硬前置阶段。
+
+- `STRATEGY_BUDGET` 保留为独立的兼容、治理、基准和降级模式；
+- `STOCK_TARGET` 是目标生产主线，直接在股票层合并策略预测并处理风险、成本和交易约束；
+- 策略预算如被股票模式使用，只能作为批准边界、容量限制、风险上限或软先验，不能形成第二套
+  与股票目标同时具有约束力的权威组合；
+- SAA 继续拥有策略准入和批准；FPE 可以计算策略的时变适用性和使用强度，但只能在 SAA 批准的
+  版本、参数范围和风险边界内运行，不得把运行时降权等同于重新准入；
+- FPE 是离线/近线组合决策控制面，SAA 是在线执行与账户事实所有者。两者通过不可变 Release 和
+  Execution Bundle 闭环，而不是共享可变目标。
+
+具体目标架构和演进顺序由
+[ADR-0002](0002-state-aware-stock-decision-control-plane.md) 与
+[目标系统技术方案](../architecture/target-system.md) 定义。
