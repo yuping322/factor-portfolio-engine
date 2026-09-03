@@ -3,6 +3,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass, replace
+from typing import Mapping
 
 import numpy as np
 from scipy.optimize import minimize
@@ -20,7 +21,7 @@ from fpe.kernel.decision_spi import DecisionInputs
 from fpe.kernel.diagnostics import DiagnosticCode, make_diagnostic
 from fpe.kernel.errors import AuditFailure, ModelBlocked, SolverFailure
 from fpe.kernel.hashing import quantize_float
-from fpe.kernel.policy import CompiledPolicy, StrategyBudgetPolicy
+from fpe.kernel.policy import CompiledPolicy, FallbackStage, StrategyBudgetPolicy
 from fpe.packs.strategy_budget_v1.types import (
     AllocationRow,
     ShortAlphaStrategyInputs,
@@ -358,6 +359,7 @@ class StrategyBudgetModel:
                 DiagnosticCode.FAMILY_CANDIDATE_SOLVER_FAILED,
                 component_id=self.plugin_id,
                 message=message,
+                overrides=policy.diagnostic_severity_overrides,
             )
             for message in failures
         )
@@ -396,3 +398,119 @@ class StrategyBudgetModel:
         except AuditFailure as exc:
             return AuditResult(status="AUDIT_FAILED", violations=tuple(str(exc).split(",")))
         return AuditResult(status="PASS", violations=(), detail=detail)
+
+    def fallback_solution(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy, stage: FallbackStage
+    ) -> StrategyBudgetSolution:
+        """Closed-form fallback stages over the input's current weights —
+        no solver call. Supports the three non-PRIMARY objectives the
+        fallback ladder can declare (W-X-3): holding the current book,
+        uniformly de-risking it, or moving fully to cash."""
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        precision = policy.decision_precision.weight
+        objective = stage.objective
+        overrides = dict(stage.overrides)
+
+        if objective == "CASH":
+            factor = 0.0
+        elif objective == "RISK_REDUCING_ONLY_TRADES":
+            factor = float(overrides.get("derisk_factor", 0.5))
+        elif objective == "MINIMIZE_DEVIATION_FROM_CURRENT":
+            factor = 1.0
+        else:
+            raise ModelBlocked(f"StrategyBudgetModel has no fallback_solution for objective {objective!r}")
+
+        raw_weights = {
+            sid: min(max(dataset.metadata[sid].current_weight, 0.0), dataset.metadata[sid].max_weight)
+            * factor
+            for sid in dataset.strategy_ids
+        }
+        total = sum(raw_weights.values())
+        if total > budget_policy.max_total_allocation and total > 0:
+            scale = budget_policy.max_total_allocation / total
+            raw_weights = {sid: w * scale for sid, w in raw_weights.items()}
+
+        allocations: list[AllocationRow] = []
+        for sid in dataset.strategy_ids:
+            weight = quantize_float(raw_weights[sid], precision)
+            selected = weight > budget_policy.selection_epsilon
+            meta = dataset.metadata[sid]
+            allocations.append(
+                AllocationRow(
+                    strategy_id=sid,
+                    version=meta.version,
+                    family_id=meta.family_id,
+                    allocation=weight,
+                    selected=selected,
+                    qualified_functions=meta.role.qualified_functions,
+                    reason=f"FALLBACK_{objective}",
+                )
+            )
+        included_ids = tuple(row.strategy_id for row in allocations if row.selected)
+        weights_array = np.asarray([row.allocation for row in allocations if row.selected], dtype=float)
+
+        if included_ids:
+            global_index = {sid: index for index, sid in enumerate(dataset.strategy_ids)}
+            columns = [global_index[sid] for sid in included_ids]
+            returns = np.asarray(dataset.returns[:, columns], dtype=float)
+            robust_mean, covariance = _risk_inputs(returns, budget_policy)
+            expected_daily = float(robust_mean @ weights_array)
+            variance = float(weights_array @ covariance @ weights_array)
+            daily_cvar = _empirical_cvar(returns @ weights_array, budget_policy.cvar_alpha)
+        else:
+            expected_daily = 0.0
+            variance = 0.0
+            daily_cvar = 0.0
+
+        audit = _audit(dataset, included_ids, weights_array, budget_policy)
+        cash_weight = quantize_float(max(0.0, 1.0 - float(weights_array.sum())), precision)
+        return StrategyBudgetSolution(
+            status=RunStatus.ANCHOR_FALLBACK,
+            allocations=tuple(allocations),
+            expected_daily_return=expected_daily,
+            expected_annual_return=expected_daily * budget_policy.annualization,
+            predicted_annual_volatility=math.sqrt(max(variance, 0.0) * budget_policy.annualization),
+            predicted_daily_cvar=daily_cvar,
+            cash_weight=cash_weight,
+            objective_value=0.0,
+            solver_metadata={"fallback_objective": objective, "fallback_factor": factor},
+            audit=audit,
+            diagnostics=(),
+        )
+
+    @staticmethod
+    def _tighten(base: float, multiplier: float, floor: float = 1e-3) -> float:
+        # Multiplying a zero base never tightens anything; give it a small
+        # floor so an escalating multiplier still escalates the penalty.
+        return floor * multiplier if base <= 0.0 else base * multiplier
+
+    def apply_stage_overrides(
+        self, policy: CompiledPolicy, overrides: Mapping[str, float]
+    ) -> StrategyBudgetPolicy:
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        values: dict[str, float] = dict(overrides)
+        updates: dict[str, float] = {}
+        if "risk_aversion_multiplier" in values:
+            updates["risk_aversion"] = self._tighten(
+                budget_policy.risk_aversion, values["risk_aversion_multiplier"]
+            )
+        if "tail_aversion_multiplier" in values:
+            updates["tail_aversion"] = self._tighten(
+                budget_policy.tail_aversion, values["tail_aversion_multiplier"]
+            )
+        if "uncertainty_penalty_multiplier" in values:
+            updates["uncertainty_penalty"] = self._tighten(
+                budget_policy.uncertainty_penalty, values["uncertainty_penalty_multiplier"]
+            )
+        if "weight_change_penalty_multiplier" in values:
+            updates["weight_change_penalty"] = self._tighten(
+                budget_policy.weight_change_penalty, values["weight_change_penalty_multiplier"]
+            )
+        if "max_total_allocation_multiplier" in values:
+            new_total = budget_policy.max_total_allocation * float(values["max_total_allocation_multiplier"])
+            updates["max_total_allocation"] = new_total
+            updates["min_cash"] = 1.0 - new_total
+        if not updates:
+            return budget_policy
+        return replace(budget_policy, **updates)

@@ -28,6 +28,7 @@ _TIGHTEN_DIRECTION: Mapping[str, str] = {
     "weight_change_penalty_multiplier": "min_1",
     "max_turnover_multiplier": "max_1",
     "max_total_allocation_multiplier": "max_1",
+    "derisk_factor": "max_1",
 }
 
 

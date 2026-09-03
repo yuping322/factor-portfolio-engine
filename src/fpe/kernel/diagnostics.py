@@ -91,9 +91,15 @@ def make_diagnostic(
     message: str,
     severity: Severity | None = None,
     evidence_refs: tuple[str, ...] = (),
+    overrides: "DiagnosticSeverityOverrides | None" = None,
 ) -> Diagnostic:
-    """Construct a Diagnostic from a registered code, applying the severity floor."""
-    floor = _FLOORS[code]
+    """Construct a Diagnostic from a registered code, applying the severity
+    floor. ``overrides`` is a Policy's compiled DiagnosticSeverityOverrides
+    (kernel/policy.py's CompiledPolicy.diagnostic_severity_overrides); when
+    given, it replaces the code's hardcoded floor with the Policy-raised one
+    (never lower, since DiagnosticSeverityOverrides itself already enforces
+    that at compile time)."""
+    floor = overrides.resolve(code) if overrides is not None else _FLOORS[code]
     resolved = severity if severity is not None else floor
     if _SEVERITY_ORDER[resolved] < _SEVERITY_ORDER[floor]:
         raise PolicyError(

@@ -75,3 +75,29 @@ def test_row_known_at_cannot_exceed_header() -> None:
         assert_row_known_at_admissible(
             header.known_at + timedelta(minutes=1), header.known_at, _context(), component_id="test"
         )
+
+
+def test_row_known_at_within_header_bound_passes() -> None:
+    header = _header()
+    # Should not raise: a row's known_at at or before the header's is fine.
+    assert_row_known_at_admissible(header.known_at, header.known_at, _context(), component_id="test")
+    assert_row_known_at_admissible(
+        header.known_at - timedelta(minutes=1), header.known_at, _context(), component_id="test"
+    )
+
+
+def test_row_known_at_within_header_but_after_cutoff_is_blocked() -> None:
+    # A revised/re-dated header could technically claim a known_at within its own
+    # declared bound while still being later than the run's own cutoff; this must
+    # still fail closed rather than only checking the header-internal relationship.
+    context = _context()
+    late_known_at = context.known_at_cutoff + timedelta(hours=1)
+    with pytest.raises(DataBlocked):
+        assert_row_known_at_admissible(late_known_at, late_known_at, context, component_id="test")
+
+
+def test_stale_severity_param_can_be_set_to_warning() -> None:
+    header = _header(valid_until=datetime(2026, 9, 3, 8, 0, tzinfo=timezone.utc))
+    diagnostics = assert_admissible(header, _context(), component_id="test", stale_severity=Severity.WARNING)
+    assert len(diagnostics) == 1
+    assert diagnostics[0].severity is Severity.WARNING

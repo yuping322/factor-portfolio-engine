@@ -66,3 +66,23 @@ class DecisionModel(Protocol):
     def optimize(self, context: RunContext, inputs: DecisionInputs, policy: Any) -> DecisionSolution: ...
 
     def audit(self, solution: DecisionSolution, inputs: DecisionInputs, policy: Any) -> AuditResult: ...
+
+    def fallback_solution(
+        self, context: RunContext, inputs: DecisionInputs, policy: Any, stage: Any
+    ) -> DecisionSolution:
+        """Produces a solution for a non-PRIMARY fallback stage (e.g.
+        MINIMIZE_DEVIATION_FROM_CURRENT, RISK_REDUCING_ONLY_TRADES, CASH)
+        without going through the solver at all — these are well-defined
+        closed forms over the input's current position, not optimization
+        problems. ``stage`` is a kernel.policy.FallbackStage; only its
+        ``objective`` and ``trade_direction`` fields are meaningful here."""
+        ...
+
+    def apply_stage_overrides(self, policy: Any, overrides: Any) -> Any:
+        """Returns a copy of this Pack's mode-specific compiled policy
+        extension with the fallback ladder's tightening multipliers applied
+        (see kernel/policy.py's _TIGHTEN_DIRECTION for the generic key
+        vocabulary; each Pack interprets the keys meaningful to its own
+        objective). ``overrides`` is a Mapping[str, float]; unknown keys are
+        ignored since not every Pack's objective has every knob."""
+        ...

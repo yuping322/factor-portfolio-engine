@@ -39,3 +39,18 @@ def test_compile_severity_overrides_allows_raising() -> None:
     overrides = compile_severity_overrides({"STALE_INPUT": "BLOCK"})
     assert overrides.resolve(DiagnosticCode.STALE_INPUT) is Severity.BLOCK
     assert overrides.resolve(DiagnosticCode.APPROVAL_REQUIRED) is Severity.WARNING
+
+
+def test_make_diagnostic_consults_policy_overrides_end_to_end() -> None:
+    """A compiled Policy's diagnostic_severity_overrides must actually change
+    what make_diagnostic() emits, not just validate at compile time — this is
+    the wiring, not just the compiler."""
+    overrides = compile_severity_overrides({"DATA_QUALITY_WARNING": "BLOCK"})
+    diag = make_diagnostic(
+        DiagnosticCode.DATA_QUALITY_WARNING, component_id="c", message="m", overrides=overrides
+    )
+    assert diag.severity is Severity.BLOCK
+
+    # Without the override, the same code keeps its ordinary floor.
+    unaffected = make_diagnostic(DiagnosticCode.DATA_QUALITY_WARNING, component_id="c", message="m")
+    assert unaffected.severity is Severity.WARNING

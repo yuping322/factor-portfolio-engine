@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import platform
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,16 +13,29 @@ import fpe.providers  # noqa: F401  (importing registers every built-in input pr
 from fpe.adapters.short_alpha import build_decision_candidate, build_short_alpha_profile
 from fpe.adapters.yaml_io import load_yaml_mapping, write_yaml
 from fpe.application.run_spec import RunSpec, load_run_spec
+from fpe.audit.constraints import independent_audit_strategy_budget
+from fpe.audit.data_quality import audit_strategy_dataset_quality
 from fpe.kernel.artifacts import LocalRunStore
-from fpe.kernel.contracts import DecisionLevel, DecisionSolution
+from fpe.kernel.contracts import AuditResult, DecisionLevel, DecisionSolution, Diagnostic
 from fpe.kernel.decision_spi import DecisionInputs
-from fpe.kernel.errors import ContractError, NotImplementedMode
+from fpe.kernel.diagnostics import DiagnosticCode, make_diagnostic
+from fpe.kernel.errors import (
+    AuditFailure,
+    ContractError,
+    DataBlocked,
+    Infeasible,
+    ModelBlocked,
+    NotImplementedMode,
+    SolverFailure,
+)
 from fpe.kernel.hashing import sha256_file, sha256_json
 from fpe.kernel.policy import CompiledPolicy, compile_policy
 from fpe.kernel.temporal import SnapshotHeader, assert_admissible
 from fpe.packs import default_registry
 from fpe.packs.strategy_budget_v1.types import ShortAlphaStrategyInputs
 from fpe.providers import base as providers_base
+
+_FALLBACK_CATCHABLE = (SolverFailure, ModelBlocked, Infeasible, AuditFailure, DataBlocked)
 
 
 @dataclass(frozen=True)
@@ -44,6 +57,8 @@ class PreparedRun:
     loaded: dict[str, Any]
     component: dict[str, Any]
     model: Any
+    temporal_diagnostics: tuple[Diagnostic, ...] = ()
+    data_quality: AuditResult | None = None
 
 
 def _context_payload(spec: RunSpec) -> dict[str, Any]:
@@ -77,14 +92,17 @@ def prepare(run_spec_path: Path) -> PreparedRun:
 
     loaded: dict[str, Any] = {}
     input_headers: dict[str, SnapshotHeader] = {}
+    temporal_diagnostics: list[Diagnostic] = []
     for name, ref in spec.inputs.items():
         provider = providers_base.resolve_provider(ref.provider_id)
         header = provider.header(ref, spec.context, policy.extension)
-        assert_admissible(
-            header,
-            spec.context,
-            component_id=name,
-            stale_severity=policy.staleness.default_severity,
+        temporal_diagnostics.extend(
+            assert_admissible(
+                header,
+                spec.context,
+                component_id=name,
+                stale_severity=policy.staleness.default_severity,
+            )
         )
         input_headers[name] = header
         loaded[name] = provider.load(ref, spec.context, policy.extension)
@@ -95,6 +113,15 @@ def prepare(run_spec_path: Path) -> PreparedRun:
     if not validation.ok:
         blocking = next((d for d in validation.diagnostics if d.severity.value == "BLOCK"), None)
         raise ContractError(blocking.message if blocking else "input validation failed")
+
+    data_quality: AuditResult | None = None
+    strategy_inputs = loaded.get("strategy_returns")
+    if isinstance(strategy_inputs, ShortAlphaStrategyInputs):
+        data_quality = audit_strategy_dataset_quality(
+            strategy_inputs.dataset, overrides=policy.diagnostic_severity_overrides
+        )
+        if not data_quality.passed:
+            raise ContractError(f"data quality audit failed: {data_quality.violations}")
 
     component = {
         "plugin_id": manifest.plugin_id,
@@ -109,8 +136,93 @@ def prepare(run_spec_path: Path) -> PreparedRun:
         },
     }
     return PreparedRun(
-        spec=spec, policy=policy, inputs=inputs, loaded=loaded, component=component, model=model
+        spec=spec,
+        policy=policy,
+        inputs=inputs,
+        loaded=loaded,
+        component=component,
+        model=model,
+        temporal_diagnostics=tuple(temporal_diagnostics),
+        data_quality=data_quality,
     )
+
+
+def _run_independent_audit(prepared: PreparedRun, solution: DecisionSolution) -> AuditResult | None:
+    """The actual publish gate (W-X-4), distinct from the Pack's own
+    DecisionModel.audit(). Only wired up for STRATEGY_BUDGET today; P3 adds
+    STOCK_TARGET's own independent auditor (W-P3-8) the same way."""
+    ref = prepared.spec.inputs.get("strategy_returns")
+    if ref is None or not isinstance(prepared.loaded.get("strategy_returns"), ShortAlphaStrategyInputs):
+        return None
+    allocations = solution.decision_payload()["allocations"]
+    return independent_audit_strategy_budget(
+        allocations=tuple(allocations),
+        bundle_dir=ref.paths["bundle"],
+        role_evidence_path=ref.paths["role_evidence"],
+        policy=prepared.policy.extension,
+        tolerance=prepared.policy.audit_tolerance.absolute,
+    )
+
+
+def _solve_with_fallback_ladder(
+    prepared: PreparedRun,
+) -> tuple[DecisionSolution, tuple[Diagnostic, ...], AuditResult | None]:
+    """Executes the Policy-declared fallback ladder (W-X-3): the first stage
+    whose solution passes both the Pack's own audit (raised as AuditFailure
+    from inside optimize()/fallback_solution()) and the independent auditor
+    wins. A Policy with no declared ladder compiles to a single PRIMARY
+    stage, so this reduces to "solve once, fail closed" — 0.1.0's original
+    behavior — when no ladder is configured.
+    """
+    diagnostics: list[Diagnostic] = []
+    last_error = "no fallback stages configured"
+    for stage in prepared.policy.fallback_ladder:
+        stage_extension = prepared.model.apply_stage_overrides(prepared.policy, stage.overrides)
+        stage_policy = replace(prepared.policy, extension=stage_extension)
+        try:
+            if stage.objective == "PRIMARY":
+                solution = prepared.model.optimize(prepared.spec.context, prepared.inputs, stage_policy)
+            else:
+                solution = prepared.model.fallback_solution(
+                    prepared.spec.context, prepared.inputs, stage_policy, stage
+                )
+        except _FALLBACK_CATCHABLE as exc:
+            last_error = str(exc)
+            diagnostics.append(
+                make_diagnostic(
+                    DiagnosticCode.FALLBACK_STAGE_ENTERED,
+                    component_id="orchestrator",
+                    message=f"stage {stage.stage} failed: {exc}",
+                    overrides=prepared.policy.diagnostic_severity_overrides,
+                )
+            )
+            continue
+
+        independent_result = _run_independent_audit(prepared, solution)
+        if independent_result is not None and not independent_result.passed:
+            last_error = f"independent audit failed: {independent_result.violations}"
+            diagnostics.append(
+                make_diagnostic(
+                    DiagnosticCode.FALLBACK_STAGE_ENTERED,
+                    component_id="orchestrator",
+                    message=f"stage {stage.stage} failed independent audit: {independent_result.violations}",
+                    overrides=prepared.policy.diagnostic_severity_overrides,
+                )
+            )
+            continue
+
+        solution = replace(solution, status=stage.status_on_success)  # type: ignore[type-var]
+        if stage.stage != "PRIMARY":
+            diagnostics.append(
+                make_diagnostic(
+                    DiagnosticCode.FALLBACK_STAGE_ENTERED,
+                    component_id="orchestrator",
+                    message=f"entered fallback stage {stage.stage} (objective={stage.objective})",
+                    overrides=prepared.policy.diagnostic_severity_overrides,
+                )
+            )
+        return solution, tuple(diagnostics), independent_result
+    raise SolverFailure(f"all fallback stages exhausted; last error: {last_error}")
 
 
 def validate(run_spec_path: Path) -> dict[str, Any]:
@@ -143,9 +255,10 @@ def validate(run_spec_path: Path) -> dict[str, Any]:
 
 def optimize(run_spec_path: Path, *, publish: bool = True) -> RunResult:
     prepared = prepare(run_spec_path)
-    solution: DecisionSolution = prepared.model.optimize(
-        prepared.spec.context, prepared.inputs, prepared.policy
-    )
+    solution, ladder_diagnostics, independent_result = _solve_with_fallback_ladder(prepared)
+    if ladder_diagnostics:
+        merged_diagnostics = tuple(solution.diagnostics) + ladder_diagnostics
+        solution = replace(solution, diagnostics=merged_diagnostics)  # type: ignore[type-var]
 
     input_hashes = {name: header.sha256 for name, header in prepared.inputs.headers().items()}
     decision_core = {
@@ -216,10 +329,16 @@ def optimize(run_spec_path: Path, *, publish: bool = True) -> RunResult:
         profile=profile,
         decision_candidate=candidate,
     )
-    return _publish(prepared, result, receipt) if publish else result
+    return _publish(prepared, result, receipt, independent_result=independent_result) if publish else result
 
 
-def _publish(prepared: PreparedRun, result: RunResult, receipt: dict[str, Any]) -> RunResult:
+def _publish(
+    prepared: PreparedRun,
+    result: RunResult,
+    receipt: dict[str, Any],
+    *,
+    independent_result: AuditResult | None = None,
+) -> RunResult:
     spec = prepared.spec
     writer = LocalRunStore(spec.context.publish_root).start(spec.context.run_id)
     try:
@@ -248,6 +367,21 @@ def _publish(prepared: PreparedRun, result: RunResult, receipt: dict[str, Any]) 
         writer.write_json("output/optimizer_receipt.json", receipt)
         writer.write_json("solver/solver_metadata.json", result.portfolio_release.get("solver_metadata", {}))
         writer.write_json("solver/post_solve_audit.json", result.portfolio_release.get("audit", {}))
+        writer.write_json(
+            "audit/temporal_audit.json",
+            {
+                "schema_version": "temporal_audit/1.0",
+                "diagnostics": [d.to_dict() for d in prepared.temporal_diagnostics],
+            },
+        )
+        writer.write_json(
+            "audit/data_quality.json",
+            prepared.data_quality.to_dict() if prepared.data_quality is not None else {"status": "SKIPPED"},
+        )
+        writer.write_json(
+            "audit/constraint_audit.json",
+            independent_result.to_dict() if independent_result is not None else {"status": "SKIPPED"},
+        )
         if result.profile:
             write_yaml(writer.staging / "adapters/short_alpha_profile.yaml", result.profile)
         write_yaml(
