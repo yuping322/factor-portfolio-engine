@@ -10,7 +10,7 @@ import yaml
 
 from fpe import PortfolioEngine
 from fpe.cli import main
-from fpe.kernel.errors import ContractError, NotImplementedMode
+from fpe.kernel.errors import ContractError, DataBlocked, NotImplementedMode
 
 
 def _write_yaml(path: Path, value: dict) -> None:
@@ -238,3 +238,24 @@ def test_cli_validate_and_optimize(tmp_path: Path, capsys: pytest.CaptureFixture
     output = capsys.readouterr().out
     assert '"status": "OPTIMAL"' in output
     assert str(tmp_path / "runs" / "cli-e2e") in output
+
+
+def test_self_declared_role_without_dual_evidence_is_not_eligible(tmp_path: Path) -> None:
+    run_spec = _fixture(tmp_path)
+    path = tmp_path / "roles.yaml"
+    roles = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for row in roles["strategies"]:
+        row["logic_status"] = "NOT_TESTED"
+    _write_yaml(path, roles)
+    with pytest.raises(DataBlocked, match="no ELIGIBLE STANDALONE strategy"):
+        PortfolioEngine().validate(run_spec)
+
+
+def test_future_role_evidence_is_blocked(tmp_path: Path) -> None:
+    run_spec = _fixture(tmp_path)
+    path = tmp_path / "roles.yaml"
+    roles = yaml.safe_load(path.read_text(encoding="utf-8"))
+    roles["known_at"] = "2026-09-04T00:00:00+08:00"
+    _write_yaml(path, roles)
+    with pytest.raises(DataBlocked, match="not known by cutoff"):
+        PortfolioEngine().validate(run_spec)
