@@ -413,6 +413,7 @@ class StockTargetPolicy:
     min_cash: float
     default_max_position_weight: float
     horizon_merge_mode: str
+    dynamic_feedback_enabled: bool = False
     solver: StockTargetSolverPolicy = field(default_factory=StockTargetSolverPolicy)
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
     sha256: str = ""
@@ -462,6 +463,14 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
     if horizon_merge_mode not in _ALLOWED_HORIZON_MERGE_MODES:
         raise PolicyError(f"unsupported horizon_merge_mode: {horizon_merge_mode}")
 
+    # P5 (implementation-plan.md W-P5-4): whether this run's applicability
+    # computation may be adjusted by monitoring/degradation.py's realized-
+    # performance signals. Off by default — a policy that never sets this
+    # gets exactly P3's static behavior, and the same run replayed with
+    # this flag toggled either way must still replay deterministically
+    # given the same inputs (the flag is itself part of the hashed policy).
+    dynamic_feedback_enabled = bool(raw.get("dynamic_feedback_enabled", False))
+
     backend = str(solver_raw.get("backend", "OSQP"))
     if backend not in _ALLOWED_SOLVER_BACKENDS:
         raise PolicyError(f"unsupported solver backend: {backend}")
@@ -483,6 +492,7 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
         "min_cash": min_cash,
         "default_max_position_weight": default_max_position_weight,
         "horizon_merge_mode": horizon_merge_mode,
+        "dynamic_feedback_enabled": dynamic_feedback_enabled,
         "solver": {
             "backend": solver.backend,
             "max_iterations": solver.max_iterations,
@@ -501,6 +511,7 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
         min_cash=min_cash,
         default_max_position_weight=default_max_position_weight,
         horizon_merge_mode=horizon_merge_mode,
+        dynamic_feedback_enabled=dynamic_feedback_enabled,
         solver=solver,
         raw=normalized,
         sha256=sha256_json(normalized),

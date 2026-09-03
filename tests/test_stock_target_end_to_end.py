@@ -149,7 +149,11 @@ def _build_scenario(tmp_path: Path, *, run_id: str = "st-e2e", holdings: list[di
             },
             "constraints": {"min_cash": 0.2, "default_max_position_weight": 0.15},
             "horizon_merge_mode": "SELECT_NEAREST",
-            "solver": {"backend": "OSQP", "max_iterations": 4000, "eps_abs": 1e-6, "eps_rel": 1e-6},
+            # max_iterations has headroom beyond OSQP's default: a near-degenerate
+            # problem (e.g. all Alpha driven to zero, as in the P5 toggle tests)
+            # can need more ADM iterations to certify optimality at 1e-6 than a
+            # typical well-signaled problem does.
+            "solver": {"backend": "OSQP", "max_iterations": 20000, "eps_abs": 1e-6, "eps_rel": 1e-6},
         },
     )
     _write_yaml(

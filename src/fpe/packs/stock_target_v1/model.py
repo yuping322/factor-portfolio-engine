@@ -28,6 +28,7 @@ from fpe.kernel.diagnostics import DiagnosticCode, make_diagnostic
 from fpe.kernel.errors import AuditFailure, ModelBlocked
 from fpe.kernel.hashing import quantize_float
 from fpe.kernel.policy import CompiledPolicy, FallbackStage, StockTargetPolicy
+from fpe.monitoring.degradation import apply_bounded_degradation
 from fpe.packs.market_context_v1.applicability import (
     ApplicabilityFactors,
     ApplicabilityResult,
@@ -63,14 +64,31 @@ def _default_applicability_factors(alpha_rows: list[AlphaRow]) -> ApplicabilityF
 
 
 def _compute_applicability_map(
-    release_set: StrategyReleaseSet, alpha_rows: tuple[AlphaRow, ...]
+    release_set: StrategyReleaseSet,
+    alpha_rows: tuple[AlphaRow, ...],
+    *,
+    dynamic_feedback_enabled: bool = False,
+    degradation_overrides: Mapping[str, float] | None = None,
 ) -> dict[str, ApplicabilityResult]:
+    """``degradation_overrides`` is P5's monitoring signal (W-P5-1..3):
+    per-strategy degradation scores computed offline from realized
+    performance (monitoring/degradation.py). It is only ever consulted
+    when ``dynamic_feedback_enabled`` is True — the Policy-declared toggle
+    (W-P5-4) — and only ever raises a strategy's effective degradation via
+    apply_bounded_degradation(), never lowers it. With the flag off
+    (the default) or no overrides supplied, this reduces exactly to P3's
+    static behavior."""
     rows_by_strategy: dict[str, list[AlphaRow]] = {}
     for row in alpha_rows:
         rows_by_strategy.setdefault(row.strategy_id, []).append(row)
+    overrides = degradation_overrides or {}
     results: dict[str, ApplicabilityResult] = {}
     for strategy_id, release in release_set.releases.items():
         factors = _default_applicability_factors(rows_by_strategy.get(strategy_id, []))
+        if dynamic_feedback_enabled and strategy_id in overrides:
+            factors = replace(
+                factors, degradation=apply_bounded_degradation(factors.degradation, overrides[strategy_id])
+            )
         results[strategy_id] = compute_applicability(release, factors)
     return results
 
@@ -251,7 +269,12 @@ class StockTargetModel:
     ) -> StockTargetSolution:
         release_set, alpha_rows, portfolio_state, risk_model, cost_model, restrictions = self._load(inputs)
         stock_policy: StockTargetPolicy = policy.extension
-        applicability = _compute_applicability_map(release_set, alpha_rows)
+        applicability = _compute_applicability_map(
+            release_set,
+            alpha_rows,
+            dynamic_feedback_enabled=stock_policy.dynamic_feedback_enabled,
+            degradation_overrides=inputs.optional("degradation_overrides", dict),
+        )
         merge_mode = HorizonMergeMode(stock_policy.horizon_merge_mode)
         composite = synthesize_composite_alpha(
             alpha_rows,
@@ -343,7 +366,12 @@ class StockTargetModel:
     ) -> AuditResult:
         release_set, alpha_rows, portfolio_state, risk_model, cost_model, restrictions = self._load(inputs)
         stock_policy: StockTargetPolicy = policy.extension
-        applicability = _compute_applicability_map(release_set, alpha_rows)
+        applicability = _compute_applicability_map(
+            release_set,
+            alpha_rows,
+            dynamic_feedback_enabled=stock_policy.dynamic_feedback_enabled,
+            degradation_overrides=inputs.optional("degradation_overrides", dict),
+        )
         merge_mode = HorizonMergeMode(stock_policy.horizon_merge_mode)
         composite = synthesize_composite_alpha(
             alpha_rows,
@@ -408,7 +436,12 @@ class StockTargetModel:
         cancel_suggestions = suggest_cancellations(portfolio_state, target_deltas)
         cash_weight = quantize_float(max(0.0, 1.0 - float(weights.sum())), precision)
 
-        applicability = _compute_applicability_map(release_set, alpha_rows)
+        applicability = _compute_applicability_map(
+            release_set,
+            alpha_rows,
+            dynamic_feedback_enabled=stock_policy.dynamic_feedback_enabled,
+            degradation_overrides=inputs.optional("degradation_overrides", dict),
+        )
         merge_mode = HorizonMergeMode(stock_policy.horizon_merge_mode)
         composite = synthesize_composite_alpha(
             alpha_rows,
