@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.optimize import minimize
+
+from fpe.kernel.contracts import (
+    AllocationRow,
+    Diagnostic,
+    RunStatus,
+    Severity,
+    StrategyBudgetSolution,
+    StrategyDataset,
+)
+from fpe.kernel.errors import AuditFailure, ModelBlocked, SolverFailure
+from fpe.kernel.policy import StrategyBudgetPolicy
+
+
+@dataclass(frozen=True)
+class _CandidateResult:
+    included_ids: tuple[str, ...]
+    weights: np.ndarray
+    objective: float
+    solver_metadata: dict[str, object]
+    robust_mean: np.ndarray
+    covariance: np.ndarray
+    daily_returns: np.ndarray
+    daily_cvar: float
+
+
+def _nearest_psd(matrix: np.ndarray) -> np.ndarray:
+    symmetric = (matrix + matrix.T) / 2.0
+    values, vectors = np.linalg.eigh(symmetric)
+    clipped = np.clip(values, 1e-12, None)
+    return (vectors * clipped) @ vectors.T
+
+
+def _risk_inputs(returns: np.ndarray, policy: StrategyBudgetPolicy) -> tuple[np.ndarray, np.ndarray]:
+    n_obs = returns.shape[0]
+    if n_obs < 5:
+        raise ModelBlocked("at least five observations are required for strategy risk estimation")
+    mean = returns.mean(axis=0)
+    sample_std = returns.std(axis=0, ddof=1)
+    robust_mean = mean - policy.uncertainty_penalty * sample_std / math.sqrt(n_obs)
+    covariance = np.cov(returns, rowvar=False, ddof=1)
+    covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
+    diagonal = np.diag(np.diag(covariance))
+    covariance = (1.0 - policy.covariance_shrinkage) * covariance + policy.covariance_shrinkage * diagonal
+    return robust_mean, _nearest_psd(covariance)
+
+
+def _family_combinations(
+    dataset: StrategyDataset,
+    robust_mean: np.ndarray,
+    policy: StrategyBudgetPolicy,
+) -> tuple[tuple[str, ...], ...]:
+    score = {sid: float(robust_mean[index]) for index, sid in enumerate(dataset.strategy_ids)}
+    ungrouped: list[str] = []
+    groups: dict[str, list[str]] = {}
+    for sid in dataset.strategy_ids:
+        family = dataset.metadata[sid].family_id
+        if family:
+            groups.setdefault(family, []).append(sid)
+        else:
+            ungrouped.append(sid)
+    choices: list[tuple[str, ...]] = []
+    for family in sorted(groups):
+        members = sorted(groups[family], key=lambda sid: (-score[sid], sid))
+        members = members[: policy.max_versions_per_family]
+        choices.append(tuple(members))
+    count = math.prod(len(item) for item in choices) if choices else 1
+    if count > policy.max_family_combinations:
+        raise ModelBlocked(
+            f"family enumeration requires {count} combinations; cap is {policy.max_family_combinations}"
+        )
+    if not choices:
+        return (tuple(sorted(ungrouped)),)
+    return tuple(
+        tuple(sorted([*ungrouped, *selected]))
+        for selected in itertools.product(*choices)
+    )
+
+
+def _empirical_cvar(portfolio_returns: np.ndarray, alpha: float) -> float:
+    losses = -np.asarray(portfolio_returns, dtype=float)
+    threshold = float(np.quantile(losses, alpha))
+    tail = losses[losses >= threshold - 1e-15]
+    return float(tail.mean()) if len(tail) else threshold
+
+
+def _solve_candidate(
+    dataset: StrategyDataset,
+    included_ids: tuple[str, ...],
+    policy: StrategyBudgetPolicy,
+) -> _CandidateResult:
+    global_index = {sid: index for index, sid in enumerate(dataset.strategy_ids)}
+    columns = [global_index[sid] for sid in included_ids]
+    returns = np.asarray(dataset.returns[:, columns], dtype=float)
+    robust_mean, covariance = _risk_inputs(returns, policy)
+    n_obs, n_strategies = returns.shape
+    current = np.asarray([dataset.metadata[sid].current_weight for sid in included_ids], dtype=float)
+    caps = np.asarray([dataset.metadata[sid].max_weight for sid in included_ids], dtype=float)
+    current = np.minimum(np.maximum(current, 0.0), caps)
+    if current.sum() > policy.max_total_allocation:
+        current *= policy.max_total_allocation / current.sum()
+
+    q_slice = slice(0, n_strategies)
+    eta_index = n_strategies
+    z_slice = slice(n_strategies + 1, n_strategies + 1 + n_obs)
+    u_slice = slice(n_strategies + 1 + n_obs, n_strategies + 1 + n_obs + n_strategies)
+    denominator = (1.0 - policy.cvar_alpha) * n_obs
+
+    def cvar_from_x(x: np.ndarray) -> float:
+        return float(x[eta_index] + x[z_slice].sum() / denominator)
+
+    def objective(x: np.ndarray) -> float:
+        q = x[q_slice]
+        return float(
+            -robust_mean @ q
+            + 0.5 * policy.risk_aversion * (q @ covariance @ q)
+            + policy.tail_aversion * cvar_from_x(x)
+            + policy.weight_change_penalty * x[u_slice].sum()
+        )
+
+    constraints: list[dict[str, object]] = [
+        {"type": "ineq", "fun": lambda x: policy.max_total_allocation - x[q_slice].sum()},
+        {"type": "ineq", "fun": lambda x: x[z_slice] + returns @ x[q_slice] + x[eta_index]},
+        {"type": "ineq", "fun": lambda x: x[u_slice] - (x[q_slice] - current)},
+        {"type": "ineq", "fun": lambda x: x[u_slice] + (x[q_slice] - current)},
+    ]
+    for role, cap in sorted(policy.role_max_allocations.items()):
+        mask = np.asarray(
+            [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
+        )
+        constraints.append(
+            {"type": "ineq", "fun": lambda x, mask=mask, cap=cap: cap - mask @ x[q_slice]}
+        )
+    for role, floor in sorted(policy.role_min_allocations.items()):
+        mask = np.asarray(
+            [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
+        )
+        constraints.append(
+            {"type": "ineq", "fun": lambda x, mask=mask, floor=floor: mask @ x[q_slice] - floor}
+        )
+
+    initial_returns = returns @ current
+    initial_eta = float(np.quantile(-initial_returns, policy.cvar_alpha))
+    initial_z = np.maximum(-initial_returns - initial_eta, 0.0)
+    initial = np.concatenate([current, [initial_eta], initial_z, np.zeros(n_strategies)])
+    bounds = (
+        [(0.0, float(cap)) for cap in caps]
+        + [(None, None)]
+        + [(0.0, None)] * n_obs
+        + [(0.0, None)] * n_strategies
+    )
+    result = minimize(
+        objective,
+        initial,
+        method=policy.solver.method,
+        bounds=bounds,
+        constraints=constraints,
+        options={
+            "maxiter": policy.solver.max_iterations,
+            "ftol": policy.solver.tolerance,
+            "disp": False,
+        },
+    )
+    if not result.success:
+        raise SolverFailure(f"SLSQP failed for family candidate {included_ids}: {result.message}")
+    q = np.round(np.asarray(result.x[q_slice], dtype=float), 12)
+    q[q < policy.selection_epsilon] = 0.0
+    portfolio_returns = returns @ q
+    return _CandidateResult(
+        included_ids=included_ids,
+        weights=q,
+        objective=float(objective(result.x)),
+        solver_metadata={
+            "method": policy.solver.method,
+            "success": bool(result.success),
+            "message": str(result.message),
+            "iterations": int(result.nit),
+            "function_evaluations": int(result.nfev),
+        },
+        robust_mean=robust_mean,
+        covariance=covariance,
+        daily_returns=portfolio_returns,
+        daily_cvar=_empirical_cvar(portfolio_returns, policy.cvar_alpha),
+    )
+
+
+def _audit(
+    dataset: StrategyDataset,
+    result: _CandidateResult,
+    policy: StrategyBudgetPolicy,
+) -> dict[str, object]:
+    weights = result.weights
+    violations: list[str] = []
+    role_allocations: dict[str, float] = {}
+    if not np.isfinite(weights).all():
+        violations.append("NON_FINITE_WEIGHT")
+    if float(weights.min(initial=0.0)) < -1e-9:
+        violations.append("NEGATIVE_WEIGHT")
+    if float(weights.sum()) > policy.max_total_allocation + 1e-7:
+        violations.append("TOTAL_ALLOCATION_EXCEEDED")
+    for sid, weight in zip(result.included_ids, weights, strict=True):
+        if weight > dataset.metadata[sid].max_weight + 1e-7:
+            violations.append(f"STRATEGY_CAP_EXCEEDED:{sid}")
+    for role, cap in policy.role_max_allocations.items():
+        total = sum(
+            float(weight)
+            for sid, weight in zip(result.included_ids, weights, strict=True)
+            if role in dataset.metadata[sid].role.qualified_functions
+        )
+        role_allocations[role] = total
+        if total > cap + 1e-7:
+            violations.append(f"ROLE_CAP_EXCEEDED:{role}")
+    for role, floor in policy.role_min_allocations.items():
+        total = role_allocations.get(
+            role,
+            sum(
+                float(weight)
+                for sid, weight in zip(result.included_ids, weights, strict=True)
+                if role in dataset.metadata[sid].role.qualified_functions
+            ),
+        )
+        role_allocations[role] = total
+        if total < floor - 1e-7:
+            violations.append(f"ROLE_FLOOR_NOT_MET:{role}")
+    family_positive: dict[str, int] = {}
+    for sid, weight in zip(result.included_ids, weights, strict=True):
+        family = dataset.metadata[sid].family_id
+        if family and weight > policy.selection_epsilon:
+            family_positive[family] = family_positive.get(family, 0) + 1
+    if any(count > 1 for count in family_positive.values()):
+        violations.append("FAMILY_EXCLUSIVITY_VIOLATED")
+    if violations:
+        raise AuditFailure(",".join(violations))
+    return {
+        "schema_version": "post_solve_audit/1.0",
+        "status": "PASS",
+        "hard_constraint_violations": [],
+        "total_allocation": float(weights.sum()),
+        "min_cash": float(1.0 - weights.sum()),
+        "role_allocations": role_allocations,
+        "role_min_allocations": dict(policy.role_min_allocations),
+        "role_max_allocations": dict(policy.role_max_allocations),
+        "family_positive_counts": family_positive,
+    }
+
+
+class StrategyBudgetModel:
+    plugin_id = "fpe.decision.strategy_budget"
+    plugin_version = "1.0.0"
+
+    def optimize(self, dataset: StrategyDataset, policy: StrategyBudgetPolicy) -> StrategyBudgetSolution:
+        for role, floor in policy.role_min_allocations.items():
+            qualified_capacity = sum(
+                dataset.metadata[sid].max_weight
+                for sid in dataset.strategy_ids
+                if role in dataset.metadata[sid].role.qualified_functions
+            )
+            if qualified_capacity + 1e-12 < floor:
+                raise ModelBlocked(
+                    f"role floor cannot be met for {role}: required={floor}, capacity={qualified_capacity}"
+                )
+        robust_mean, _ = _risk_inputs(np.asarray(dataset.returns, dtype=float), policy)
+        combinations = _family_combinations(dataset, robust_mean, policy)
+        successes: list[_CandidateResult] = []
+        failures: list[str] = []
+        for included in combinations:
+            try:
+                successes.append(_solve_candidate(dataset, included, policy))
+            except SolverFailure as exc:
+                failures.append(str(exc))
+        if not successes:
+            raise SolverFailure("all family candidates failed: " + "; ".join(failures))
+        best = min(successes, key=lambda item: (item.objective, item.included_ids))
+        audit = _audit(dataset, best, policy)
+        selected_map = {
+            sid: float(weight) for sid, weight in zip(best.included_ids, best.weights, strict=True)
+        }
+        allocations: list[AllocationRow] = []
+        for sid in dataset.strategy_ids:
+            weight = selected_map.get(sid, 0.0)
+            selected = weight > policy.selection_epsilon
+            reason = "SELECTED" if selected else ("FAMILY_NOT_SELECTED" if sid not in best.included_ids else "ZERO_OPTIMAL_WEIGHT")
+            meta = dataset.metadata[sid]
+            allocations.append(
+                AllocationRow(
+                    strategy_id=sid,
+                    version=meta.version,
+                    family_id=meta.family_id,
+                    allocation=weight,
+                    selected=selected,
+                    qualified_functions=meta.role.qualified_functions,
+                    reason=reason,
+                )
+            )
+        total_weights = np.asarray([selected_map.get(sid, 0.0) for sid in best.included_ids])
+        expected_daily = float(best.robust_mean @ total_weights)
+        variance = float(total_weights @ best.covariance @ total_weights)
+        diagnostics = tuple(
+            [
+                Diagnostic(
+                    code="FAMILY_CANDIDATE_SOLVER_FAILED",
+                    severity=Severity.WARNING,
+                    component_id=self.plugin_id,
+                    message=message,
+                )
+                for message in failures
+            ]
+        )
+        return StrategyBudgetSolution(
+            status=RunStatus.OPTIMAL,
+            allocations=tuple(allocations),
+            expected_daily_return=expected_daily,
+            expected_annual_return=expected_daily * policy.annualization,
+            predicted_annual_volatility=math.sqrt(max(variance, 0.0) * policy.annualization),
+            predicted_daily_cvar=best.daily_cvar,
+            cash_weight=max(0.0, 1.0 - float(total_weights.sum())),
+            objective_value=best.objective,
+            solver_metadata={
+                **best.solver_metadata,
+                "family_combination_count": len(combinations),
+                "successful_combination_count": len(successes),
+                "selected_combination": list(best.included_ids),
+            },
+            audit=audit,
+            diagnostics=diagnostics,
+        )

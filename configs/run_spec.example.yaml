@@ -1,0 +1,20 @@
+schema_version: run_spec/1.0
+run_id: strategy_budget_20260904
+decision_at: 2026-09-03T18:00:00+08:00
+known_at_cutoff: 2026-09-03T17:00:00+08:00
+valid_from: 2026-09-04
+decision_level: STRATEGY_BUDGET
+seed: 20260903
+publish_root: ../runs
+
+policy: strategy_budget.example.yaml
+inputs:
+  # Replace these three values with an immutable SAA RunBundle and approved inputs.
+  short_alpha_run_bundle: ../../short-alpha-admission/var/short_alpha_review/runs/REPLACE_ME
+  role_evidence: role_evidence.example.yaml
+  base_profile: ../../short-alpha-admission/extensions/src/short_alpha_admission_extensions/resources/config/paper_roster_v1.yaml
+
+components:
+  decision_model:
+    plugin_id: fpe.decision.strategy_budget
+    plugin_version: 1.0.0

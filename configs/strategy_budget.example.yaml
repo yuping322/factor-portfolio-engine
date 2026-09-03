@@ -1,0 +1,37 @@
+schema_version: portfolio_policy/1.0
+decision_level: STRATEGY_BUDGET
+return_column: net_return
+scenario_id: next_vwap_15bp_2pct
+annualization: 252
+
+objective:
+  risk_aversion: 4.0
+  tail_aversion: 0.25
+  weight_change_penalty: 0.001
+  uncertainty_penalty: 1.645
+  covariance_shrinkage: 0.25
+  cvar_alpha: 0.95
+
+constraints:
+  min_cash: 0.20
+  max_total_allocation: 0.80
+  default_max_strategy_weight: 0.20
+  # These floors make economic-function coverage part of the actual solve.
+  role_min_allocations:
+    PROTECTION: 0.05
+    DIVERSIFICATION: 0.05
+  role_max_allocations:
+    RETURN: 0.65
+    PROTECTION: 0.30
+    DIVERSIFICATION: 0.35
+    EXECUTION: 0.20
+
+family_selection:
+  max_combinations: 256
+  max_versions_per_family: 4
+
+selection_epsilon: 0.000001
+solver:
+  method: SLSQP
+  max_iterations: 1000
+  tolerance: 0.0000000001

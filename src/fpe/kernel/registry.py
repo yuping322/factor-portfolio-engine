@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from fpe.kernel.errors import ModelBlocked
+
+
+@dataclass(frozen=True)
+class CapabilityManifest:
+    plugin_id: str
+    plugin_version: str
+    spi_version: str
+    capability: str
+    deterministic: bool
+
+
+class CapabilityRegistry:
+    def __init__(self) -> None:
+        self._items: dict[tuple[str, str], tuple[CapabilityManifest, Callable[[], Any]]] = {}
+        self._frozen = False
+
+    def register(self, manifest: CapabilityManifest, factory: Callable[[], Any]) -> None:
+        if self._frozen:
+            raise RuntimeError("capability registry is frozen")
+        if not manifest.spi_version.startswith("1."):
+            raise ModelBlocked(f"unsupported SPI version: {manifest.spi_version}")
+        key = (manifest.plugin_id, manifest.plugin_version)
+        if key in self._items:
+            raise ValueError(f"duplicate capability registration: {key}")
+        self._items[key] = (manifest, factory)
+
+    def freeze(self) -> None:
+        self._frozen = True
+
+    def resolve(self, plugin_id: str, plugin_version: str) -> tuple[CapabilityManifest, Any]:
+        try:
+            manifest, factory = self._items[(plugin_id, plugin_version)]
+        except KeyError as exc:
+            raise ModelBlocked(f"capability not registered: {plugin_id}@{plugin_version}") from exc
+        return manifest, factory()
+
+    def manifests(self) -> tuple[CapabilityManifest, ...]:
+        return tuple(item[0] for item in sorted(self._items.values(), key=lambda item: item[0].plugin_id))
+

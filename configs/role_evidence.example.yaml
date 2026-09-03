@@ -1,0 +1,16 @@
+schema_version: role_evidence_set/1.0
+known_at: 2026-09-03T17:00:00+08:00
+
+# qualified_functions must come from evidence tests, not the strategy's self-description.
+# Keep a strategy INELIGIBLE until the referenced evidence bundle has passed admission.
+strategies:
+  - strategy_id: industry_heat
+    eligibility_state: INELIGIBLE
+    intended_functions: [RETURN, DIVERSIFICATION]
+    qualified_functions: []
+    implementation_form: STANDALONE
+    logic_status: NOT_TESTED
+    empirical_status: NOT_TESTED
+    return_sources: [independent_oos]
+    evidence_id: replace-with-immutable-evidence-id
+    limits: {max_role_budget: 0.15}
