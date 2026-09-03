@@ -2,6 +2,10 @@
 
 Independent, auditable portfolio-decision engine for `short-alpha-admission`.
 
+FPE is the sole owner of cross-strategy numerical portfolio optimization. SAA owns strategy
+admission, approval, execution feasibility, orders and accounting; it must not re-optimize an FPE
+release. See [ADR-0001: portfolio decision ownership](docs/decisions/0001-portfolio-decision-ownership.md).
+
 Implemented in the first milestone:
 
 - stable run, policy, status, capability and artifact contracts;
