@@ -61,6 +61,32 @@ class PreparedRun:
     data_quality: AuditResult | None = None
 
 
+def _runtime_versions() -> dict[str, Any]:
+    """Everything that can change a numeric result and therefore belongs
+    in component_lock (implementation-plan.md W-O-2): the interpreter, the
+    numeric stack, and — when installed, which it always is in this
+    project — the convex solver stack STOCK_TARGET depends on. Recorded
+    for every run regardless of decision_level so a STRATEGY_BUDGET run's
+    manifest also pins what versions were *available*, not just used."""
+    versions: dict[str, Any] = {
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "pandas": pd.__version__,
+        "scipy": scipy.__version__,
+    }
+    try:
+        import clarabel
+        import cvxpy
+        import osqp
+
+        versions["cvxpy"] = getattr(cvxpy, "__version__", "unknown")
+        versions["osqp"] = getattr(osqp, "__version__", "unknown")
+        versions["clarabel"] = getattr(clarabel, "__version__", "unknown")
+    except ImportError:
+        pass
+    return versions
+
+
 def _context_payload(spec: RunSpec) -> dict[str, Any]:
     context = spec.context
     return {
@@ -126,12 +152,7 @@ def prepare(run_spec_path: Path) -> PreparedRun:
         "plugin_version": manifest.plugin_version,
         "spi_version": manifest.spi_version,
         "deterministic": manifest.deterministic,
-        "runtime": {
-            "python": platform.python_version(),
-            "numpy": np.__version__,
-            "pandas": pd.__version__,
-            "scipy": scipy.__version__,
-        },
+        "runtime": _runtime_versions(),
     }
     return PreparedRun(
         spec=spec,
