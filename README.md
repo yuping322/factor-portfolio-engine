@@ -80,5 +80,6 @@ The planned system remains an offline/nearline decision engine rather than an or
 ## Architecture documentation
 
 - [Target system architecture and delivery roadmap](docs/architecture/target-system.md)
+- [Implementation backlog and technical plan](docs/architecture/implementation-plan.md)
 - [ADR-0001: portfolio decision ownership](docs/decisions/0001-portfolio-decision-ownership.md)
 - [ADR-0002: state-aware stock decision control plane](docs/decisions/0002-state-aware-stock-decision-control-plane.md)
