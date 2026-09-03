@@ -1,0 +1,13 @@
+{
+  "family_combination_count": 2,
+  "function_evaluations": 552,
+  "iterations": 12,
+  "message": "Optimization terminated successfully",
+  "method": "SLSQP",
+  "selected_combination": [
+    "alpha_a",
+    "hedge_b"
+  ],
+  "success": true,
+  "successful_combination_count": 2
+}

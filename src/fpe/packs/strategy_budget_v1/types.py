@@ -1,87 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
-from enum import StrEnum
-from pathlib import Path
 from typing import Any, Mapping
 
-from fpe.kernel.errors import ContractError, TemporalError
-
-
-class DecisionLevel(StrEnum):
-    STRATEGY_BUDGET = "STRATEGY_BUDGET"
-    STOCK_TARGET = "STOCK_TARGET"
-
-
-class RunStatus(StrEnum):
-    VALID = "VALID"
-    OPTIMAL = "OPTIMAL"
-    OPTIMAL_INACCURATE = "OPTIMAL_INACCURATE"
-    SOFT_RELAXED = "SOFT_RELAXED"
-    ANCHOR_FALLBACK = "ANCHOR_FALLBACK"
-    CASH_FALLBACK = "CASH_FALLBACK"
-    DATA_BLOCKED = "DATA_BLOCKED"
-    MODEL_BLOCKED = "MODEL_BLOCKED"
-    INFEASIBLE = "INFEASIBLE"
-    SOLVER_FAILED = "SOLVER_FAILED"
-    AUDIT_FAILED = "AUDIT_FAILED"
-    NO_DECISION = "NO_DECISION"
-
-
-class Severity(StrEnum):
-    INFO = "INFO"
-    WARNING = "WARNING"
-    BLOCK = "BLOCK"
-
-
-@dataclass(frozen=True)
-class Diagnostic:
-    code: str
-    severity: Severity
-    component_id: str
-    message: str
-    evidence_refs: tuple[str, ...] = ()
-    remediation: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "code": self.code,
-            "severity": self.severity.value,
-            "component_id": self.component_id,
-            "message": self.message,
-            "evidence_refs": list(self.evidence_refs),
-            "remediation": self.remediation,
-        }
-
-
-@dataclass(frozen=True)
-class FileReference:
-    path: Path
-    expected_sha256: str | None = None
-
-
-@dataclass(frozen=True)
-class RunContext:
-    run_id: str
-    decision_at: datetime
-    known_at_cutoff: datetime
-    decision_level: DecisionLevel
-    policy_sha256: str
-    seed: int
-    publish_root: Path
-
-    def __post_init__(self) -> None:
-        if not self.run_id or "/" in self.run_id or ".." in self.run_id:
-            raise ContractError("run_id must be a non-empty safe path component")
-        if self.decision_at.tzinfo is None or self.known_at_cutoff.tzinfo is None:
-            raise TemporalError("decision_at and known_at_cutoff must include a timezone")
-        if self.known_at_cutoff > self.decision_at:
-            raise TemporalError("known_at_cutoff must not be after decision_at")
+from fpe.kernel.contracts import Diagnostic, RunStatus
 
 
 @dataclass(frozen=True)
 class RoleEvidence:
+    """Admission evidence in the short-alpha-admission (SAA) role_evidence
+    contract. Specific to the current STRATEGY_BUDGET/SAA integration; P1
+    introduces StrategyRelease as its governance-owned successor with a
+    migration adapter (see implementation-plan.md W-P1-7)."""
+
     strategy_id: str
     eligibility_state: str
     intended_functions: tuple[str, ...]
@@ -114,6 +45,22 @@ class StrategyMetadata:
     card_sha256: str
     current_weight: float
     role: RoleEvidence
+
+
+@dataclass(frozen=True)
+class ShortAlphaStrategyInputs:
+    """Composite payload for the legacy short-alpha input: a StrategyDataset
+    ready for optimization plus the SAA base_profile template the output
+    adapter needs. The three backing files (PnL bundle, role_evidence,
+    base_profile) are always loaded and validated together in 0.1.0's
+    STRATEGY_BUDGET semantics, so they are exposed as one named RunSpec
+    input rather than force-split into independent generic snapshots; P1's
+    StrategyRelease/AlphaSnapshot providers supersede this. Defined here
+    (not in the provider module) so the Pack depends only on its own types
+    package, never on fpe.providers."""
+
+    dataset: StrategyDataset
+    base_profile: Mapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -150,6 +97,14 @@ class AllocationRow:
 
 @dataclass(frozen=True)
 class StrategyBudgetSolution:
+    """Implements the kernel's DecisionSolution structural protocol.
+
+    ``allocation`` values on each row are expected to already be quantized
+    to the Policy's declared decision precision by the caller (the Pack's
+    optimize()), since quantization is part of the published decision, not
+    a display-layer concern applied later.
+    """
+
     status: RunStatus
     allocations: tuple[AllocationRow, ...]
     expected_daily_return: float
@@ -162,17 +117,26 @@ class StrategyBudgetSolution:
     audit: Mapping[str, Any]
     diagnostics: tuple[Diagnostic, ...] = ()
 
-    def decision_payload(self) -> dict[str, Any]:
+    def authoritative_payload(self) -> dict[str, Any]:
+        """Only what is hashed into decision_sha256: the target itself,
+        never solver internals (iteration counts, messages, timings)."""
         return {
             "status": self.status.value,
             "allocations": [row.to_dict() for row in self.allocations],
+            "cash_weight": self.cash_weight,
+        }
+
+    def diagnostic_payload(self) -> dict[str, Any]:
+        return {
             "expected_daily_return": self.expected_daily_return,
             "expected_annual_return": self.expected_annual_return,
             "predicted_annual_volatility": self.predicted_annual_volatility,
             "predicted_daily_cvar": self.predicted_daily_cvar,
-            "cash_weight": self.cash_weight,
             "objective_value": self.objective_value,
             "solver_metadata": dict(self.solver_metadata),
             "audit": dict(self.audit),
             "diagnostics": [item.to_dict() for item in self.diagnostics],
         }
+
+    def decision_payload(self) -> dict[str, Any]:
+        return {**self.authoritative_payload(), **self.diagnostic_payload()}

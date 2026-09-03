@@ -1,0 +1,12 @@
+"""Input providers: pluggable loaders for RunSpec-declared named inputs.
+
+Importing this package registers every built-in provider and freezes the
+registry, mirroring how packs/__init__.py registers decision models.
+"""
+
+from __future__ import annotations
+
+from fpe.providers import strategy  # noqa: F401  (registers built-in providers)
+from fpe.providers.base import freeze_providers
+
+freeze_providers()

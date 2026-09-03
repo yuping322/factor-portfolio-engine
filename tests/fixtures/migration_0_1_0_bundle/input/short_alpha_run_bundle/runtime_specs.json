@@ -1,0 +1,23 @@
+{
+  "schema_version": "runtime_specs/1.0",
+  "specs": {
+    "alpha_a": {
+      "strategy_version": "v1",
+      "family_id": "family_a",
+      "max_portfolio_weight": 0.45,
+      "card_sha256": "demo-card-alpha_a"
+    },
+    "alpha_a_v2": {
+      "strategy_version": "v2",
+      "family_id": "family_a",
+      "max_portfolio_weight": 0.45,
+      "card_sha256": "demo-card-alpha_a_v2"
+    },
+    "hedge_b": {
+      "strategy_version": "v1",
+      "family_id": "family_b",
+      "max_portfolio_weight": 0.45,
+      "card_sha256": "demo-card-hedge_b"
+    }
+  }
+}

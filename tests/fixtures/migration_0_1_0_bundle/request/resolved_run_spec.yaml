@@ -1,0 +1,23 @@
+schema_version: run_spec/1.0
+run_id: demo_strategy_budget
+decision_at: '2026-09-03T18:00:00+08:00'
+known_at_cutoff: '2026-09-03T17:00:00+08:00'
+valid_from: '2026-09-04'
+decision_level: STRATEGY_BUDGET
+seed: 77
+publish_root: /home/user/factor-portfolio-engine/examples/demo/runs
+policy:
+  path: /home/user/factor-portfolio-engine/examples/demo/runs/demo_strategy_budget/input/policy.yaml
+  sha256: 171f7b15e5872f1cd6fcc448ee53f850c88ffa43650c35c39b0678228a96d52a
+inputs:
+  short_alpha_run_bundle: /home/user/factor-portfolio-engine/examples/demo/runs/demo_strategy_budget/input/short_alpha_run_bundle
+  role_evidence:
+    path: /home/user/factor-portfolio-engine/examples/demo/runs/demo_strategy_budget/input/role_evidence.yaml
+    sha256: 9889b72de4f94005e41c537cbaf5d654c937decd078a256e16bcc0903fd2c191
+  base_profile:
+    path: /home/user/factor-portfolio-engine/examples/demo/runs/demo_strategy_budget/input/base_profile.yaml
+    sha256: d9904d333ad8f9f895c0a46b7b84ca0d23d517ac2bfcda3d7674b43dd8bc1f91
+components:
+  decision_model:
+    plugin_id: fpe.decision.strategy_budget
+    plugin_version: 1.0.0

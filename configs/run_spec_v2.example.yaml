@@ -1,0 +1,30 @@
+# Equivalent to run_spec.example.yaml, expressed in the generic run_spec/2.0
+# input shape (W-P0-5). run_spec/1.0 remains fully supported and is
+# translated into this same internal shape at load time — use whichever is
+# more convenient; new decision levels beyond STRATEGY_BUDGET require 2.0
+# because they declare named inputs the 1.0 schema has no field for.
+schema_version: run_spec/2.0
+run_id: strategy_budget_20260904
+decision_at: 2026-09-03T18:00:00+08:00
+known_at_cutoff: 2026-09-03T17:00:00+08:00
+valid_from: 2026-09-04
+decision_level: STRATEGY_BUDGET
+seed: 20260903
+publish_root: ../runs
+
+policy: strategy_budget.example.yaml
+
+inputs:
+  - name: strategy_returns
+    kind: STRATEGY_RETURNS_BUNDLE
+    provider: fpe.providers.strategy.short_alpha_bundle
+    paths:
+      # Replace these three values with an immutable SAA RunBundle and approved inputs.
+      bundle: ../../short-alpha-admission/var/short_alpha_review/runs/REPLACE_ME
+      role_evidence: role_evidence.example.yaml
+      base_profile: ../../short-alpha-admission/extensions/src/short_alpha_admission_extensions/resources/config/paper_roster_v1.yaml
+
+components:
+  decision_model:
+    plugin_id: fpe.decision.strategy_budget
+    plugin_version: 1.0.0

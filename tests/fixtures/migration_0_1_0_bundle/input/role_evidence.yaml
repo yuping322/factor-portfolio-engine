@@ -1,0 +1,43 @@
+schema_version: role_evidence_set/1.0
+known_at: '2026-09-02T17:00:00+00:00'
+strategies:
+- strategy_id: alpha_a
+  eligibility_state: ELIGIBLE
+  intended_functions: &id001
+  - RETURN
+  qualified_functions: *id001
+  implementation_form: STANDALONE
+  logic_status: PASS
+  empirical_status: PASS
+  return_sources:
+  - independent_oos
+  evidence_id: demo-evidence-alpha_a
+  limits:
+    max_role_budget: 0.45
+- strategy_id: alpha_a_v2
+  eligibility_state: ELIGIBLE
+  intended_functions: &id002
+  - RETURN
+  qualified_functions: *id002
+  implementation_form: STANDALONE
+  logic_status: PASS
+  empirical_status: PASS
+  return_sources:
+  - independent_oos
+  evidence_id: demo-evidence-alpha_a_v2
+  limits:
+    max_role_budget: 0.45
+- strategy_id: hedge_b
+  eligibility_state: ELIGIBLE
+  intended_functions: &id003
+  - PROTECTION
+  - DIVERSIFICATION
+  qualified_functions: *id003
+  implementation_form: STANDALONE
+  logic_status: PASS
+  empirical_status: PASS
+  return_sources:
+  - independent_oos
+  evidence_id: demo-evidence-hedge_b
+  limits:
+    max_role_budget: 0.45

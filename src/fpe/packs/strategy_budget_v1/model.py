@@ -2,21 +2,31 @@ from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.optimize import minimize
 
 from fpe.kernel.contracts import (
-    AllocationRow,
+    AuditResult,
+    DecisionLevel,
     Diagnostic,
+    RunContext,
     RunStatus,
     Severity,
+    ValidationResult,
+)
+from fpe.kernel.decision_spi import DecisionInputs
+from fpe.kernel.diagnostics import DiagnosticCode, make_diagnostic
+from fpe.kernel.errors import AuditFailure, ModelBlocked, SolverFailure
+from fpe.kernel.hashing import quantize_float
+from fpe.kernel.policy import CompiledPolicy, StrategyBudgetPolicy
+from fpe.packs.strategy_budget_v1.types import (
+    AllocationRow,
+    ShortAlphaStrategyInputs,
     StrategyBudgetSolution,
     StrategyDataset,
 )
-from fpe.kernel.errors import AuditFailure, ModelBlocked, SolverFailure
-from fpe.kernel.policy import StrategyBudgetPolicy
 
 
 @dataclass(frozen=True)
@@ -188,10 +198,10 @@ def _solve_candidate(
 
 def _audit(
     dataset: StrategyDataset,
-    result: _CandidateResult,
+    included_ids: tuple[str, ...],
+    weights: np.ndarray,
     policy: StrategyBudgetPolicy,
 ) -> dict[str, object]:
-    weights = result.weights
     violations: list[str] = []
     role_allocations: dict[str, float] = {}
     if not np.isfinite(weights).all():
@@ -200,13 +210,13 @@ def _audit(
         violations.append("NEGATIVE_WEIGHT")
     if float(weights.sum()) > policy.max_total_allocation + 1e-7:
         violations.append("TOTAL_ALLOCATION_EXCEEDED")
-    for sid, weight in zip(result.included_ids, weights, strict=True):
+    for sid, weight in zip(included_ids, weights, strict=True):
         if weight > dataset.metadata[sid].max_weight + 1e-7:
             violations.append(f"STRATEGY_CAP_EXCEEDED:{sid}")
     for role, cap in policy.role_max_allocations.items():
         total = sum(
             float(weight)
-            for sid, weight in zip(result.included_ids, weights, strict=True)
+            for sid, weight in zip(included_ids, weights, strict=True)
             if role in dataset.metadata[sid].role.qualified_functions
         )
         role_allocations[role] = total
@@ -217,7 +227,7 @@ def _audit(
             role,
             sum(
                 float(weight)
-                for sid, weight in zip(result.included_ids, weights, strict=True)
+                for sid, weight in zip(included_ids, weights, strict=True)
                 if role in dataset.metadata[sid].role.qualified_functions
             ),
         )
@@ -225,7 +235,7 @@ def _audit(
         if total < floor - 1e-7:
             violations.append(f"ROLE_FLOOR_NOT_MET:{role}")
     family_positive: dict[str, int] = {}
-    for sid, weight in zip(result.included_ids, weights, strict=True):
+    for sid, weight in zip(included_ids, weights, strict=True):
         family = dataset.metadata[sid].family_id
         if family and weight > policy.selection_epsilon:
             family_positive[family] = family_positive.get(family, 0) + 1
@@ -249,9 +259,43 @@ def _audit(
 class StrategyBudgetModel:
     plugin_id = "fpe.decision.strategy_budget"
     plugin_version = "1.0.0"
+    decision_level = DecisionLevel.STRATEGY_BUDGET
 
-    def optimize(self, dataset: StrategyDataset, policy: StrategyBudgetPolicy) -> StrategyBudgetSolution:
-        for role, floor in policy.role_min_allocations.items():
+    def validate_inputs(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> ValidationResult:
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        diagnostics: list[Diagnostic] = []
+        for role, floor in budget_policy.role_min_allocations.items():
+            qualified_capacity = sum(
+                dataset.metadata[sid].max_weight
+                for sid in dataset.strategy_ids
+                if role in dataset.metadata[sid].role.qualified_functions
+            )
+            if qualified_capacity + 1e-12 < floor:
+                return ValidationResult(
+                    ok=False,
+                    diagnostics=(
+                        make_diagnostic(
+                            DiagnosticCode.INSUFFICIENT_EVIDENCE,
+                            component_id=self.plugin_id,
+                            message=(
+                                f"role floor cannot be met for {role}: "
+                                f"required={floor}, capacity={qualified_capacity}"
+                            ),
+                            severity=Severity.BLOCK,
+                        ),
+                    ),
+                )
+        return ValidationResult(ok=True, diagnostics=tuple(diagnostics))
+
+    def optimize(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> StrategyBudgetSolution:
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        for role, floor in budget_policy.role_min_allocations.items():
             qualified_capacity = sum(
                 dataset.metadata[sid].max_weight
                 for sid in dataset.strategy_ids
@@ -261,26 +305,33 @@ class StrategyBudgetModel:
                 raise ModelBlocked(
                     f"role floor cannot be met for {role}: required={floor}, capacity={qualified_capacity}"
                 )
-        robust_mean, _ = _risk_inputs(np.asarray(dataset.returns, dtype=float), policy)
-        combinations = _family_combinations(dataset, robust_mean, policy)
+        robust_mean, _ = _risk_inputs(np.asarray(dataset.returns, dtype=float), budget_policy)
+        combinations = _family_combinations(dataset, robust_mean, budget_policy)
         successes: list[_CandidateResult] = []
         failures: list[str] = []
         for included in combinations:
             try:
-                successes.append(_solve_candidate(dataset, included, policy))
+                successes.append(_solve_candidate(dataset, included, budget_policy))
             except SolverFailure as exc:
                 failures.append(str(exc))
         if not successes:
             raise SolverFailure("all family candidates failed: " + "; ".join(failures))
         best = min(successes, key=lambda item: (item.objective, item.included_ids))
-        audit = _audit(dataset, best, policy)
+
+        precision = policy.decision_precision.weight
+        quantized_weights = np.asarray(
+            [quantize_float(float(w), precision) for w in best.weights], dtype=float
+        )
+        best = replace(best, weights=quantized_weights)
+
+        audit = _audit(dataset, best.included_ids, best.weights, budget_policy)
         selected_map = {
             sid: float(weight) for sid, weight in zip(best.included_ids, best.weights, strict=True)
         }
         allocations: list[AllocationRow] = []
         for sid in dataset.strategy_ids:
             weight = selected_map.get(sid, 0.0)
-            selected = weight > policy.selection_epsilon
+            selected = weight > budget_policy.selection_epsilon
             reason = (
                 "SELECTED"
                 if selected
@@ -301,25 +352,23 @@ class StrategyBudgetModel:
         total_weights = np.asarray([selected_map.get(sid, 0.0) for sid in best.included_ids])
         expected_daily = float(best.robust_mean @ total_weights)
         variance = float(total_weights @ best.covariance @ total_weights)
+        cash_weight = quantize_float(max(0.0, 1.0 - float(total_weights.sum())), precision)
         diagnostics = tuple(
-            [
-                Diagnostic(
-                    code="FAMILY_CANDIDATE_SOLVER_FAILED",
-                    severity=Severity.WARNING,
-                    component_id=self.plugin_id,
-                    message=message,
-                )
-                for message in failures
-            ]
+            make_diagnostic(
+                DiagnosticCode.FAMILY_CANDIDATE_SOLVER_FAILED,
+                component_id=self.plugin_id,
+                message=message,
+            )
+            for message in failures
         )
         return StrategyBudgetSolution(
             status=RunStatus.OPTIMAL,
             allocations=tuple(allocations),
             expected_daily_return=expected_daily,
-            expected_annual_return=expected_daily * policy.annualization,
-            predicted_annual_volatility=math.sqrt(max(variance, 0.0) * policy.annualization),
+            expected_annual_return=expected_daily * budget_policy.annualization,
+            predicted_annual_volatility=math.sqrt(max(variance, 0.0) * budget_policy.annualization),
             predicted_daily_cvar=best.daily_cvar,
-            cash_weight=max(0.0, 1.0 - float(total_weights.sum())),
+            cash_weight=cash_weight,
             objective_value=best.objective,
             solver_metadata={
                 **best.solver_metadata,
@@ -330,3 +379,20 @@ class StrategyBudgetModel:
             audit=audit,
             diagnostics=diagnostics,
         )
+
+    def audit(
+        self, solution: StrategyBudgetSolution, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> AuditResult:
+        """The Pack's own fast self-audit on a published solution. Distinct
+        from the kernel's independent post-solve auditor (W-X-4), which
+        re-parses raw input files rather than trusting this Pack's own
+        loaded dataset object."""
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        included_ids = tuple(row.strategy_id for row in solution.allocations if row.selected)
+        weights = np.asarray([row.allocation for row in solution.allocations if row.selected], dtype=float)
+        try:
+            detail = _audit(dataset, included_ids, weights, budget_policy)
+        except AuditFailure as exc:
+            return AuditResult(status="AUDIT_FAILED", violations=tuple(str(exc).split(",")))
+        return AuditResult(status="PASS", violations=(), detail=detail)

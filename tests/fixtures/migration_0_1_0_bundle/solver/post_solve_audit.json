@@ -1,0 +1,22 @@
+{
+  "family_positive_counts": {
+    "family_a": 1,
+    "family_b": 1
+  },
+  "hard_constraint_violations": [],
+  "min_cash": 0.19999999999999996,
+  "role_allocations": {
+    "PROTECTION": 0.35,
+    "RETURN": 0.45
+  },
+  "role_max_allocations": {
+    "PROTECTION": 0.35,
+    "RETURN": 0.45
+  },
+  "role_min_allocations": {
+    "PROTECTION": 0.1
+  },
+  "schema_version": "post_solve_audit/1.0",
+  "status": "PASS",
+  "total_allocation": 0.8
+}

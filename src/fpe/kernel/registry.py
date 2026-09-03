@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from fpe.kernel.contracts import DecisionLevel
 from fpe.kernel.errors import ModelBlocked
 
 
@@ -13,6 +14,7 @@ class CapabilityManifest:
     spi_version: str
     capability: str
     deterministic: bool
+    decision_level: DecisionLevel
 
 
 class CapabilityRegistry:
@@ -33,11 +35,18 @@ class CapabilityRegistry:
     def freeze(self) -> None:
         self._frozen = True
 
-    def resolve(self, plugin_id: str, plugin_version: str) -> tuple[CapabilityManifest, Any]:
+    def resolve(
+        self, decision_level: DecisionLevel, plugin_id: str, plugin_version: str
+    ) -> tuple[CapabilityManifest, Any]:
         try:
             manifest, factory = self._items[(plugin_id, plugin_version)]
         except KeyError as exc:
             raise ModelBlocked(f"capability not registered: {plugin_id}@{plugin_version}") from exc
+        if manifest.decision_level is not decision_level:
+            raise ModelBlocked(
+                f"{plugin_id}@{plugin_version} serves {manifest.decision_level.value}, "
+                f"not {decision_level.value}"
+            )
         return manifest, factory()
 
     def manifests(self) -> tuple[CapabilityManifest, ...]:

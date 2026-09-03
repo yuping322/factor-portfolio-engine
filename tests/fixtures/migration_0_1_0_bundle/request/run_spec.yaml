@@ -1,0 +1,17 @@
+schema_version: run_spec/1.0
+run_id: demo_strategy_budget
+decision_at: '2026-09-03T18:00:00+08:00'
+known_at_cutoff: '2026-09-03T17:00:00+08:00'
+valid_from: '2026-09-04'
+decision_level: STRATEGY_BUDGET
+seed: 77
+publish_root: runs
+policy: policy.yaml
+inputs:
+  short_alpha_run_bundle: saa_run
+  role_evidence: role_evidence.yaml
+  base_profile: base_profile.yaml
+components:
+  decision_model:
+    plugin_id: fpe.decision.strategy_budget
+    plugin_version: 1.0.0

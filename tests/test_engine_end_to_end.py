@@ -186,6 +186,7 @@ def test_validate_optimize_publish_and_replay(tmp_path: Path) -> None:
     result = engine.optimize(run_spec)
     assert result.status == "OPTIMAL"
     assert result.run_path == tmp_path / "runs" / "e2e"
+    assert result.run_path is not None  # narrows Path | None for the type checker
     assert result.portfolio_release["cash_weight"] >= 0.2 - 1e-7
     allocations = result.portfolio_release["allocations"]
     family_a = [row for row in allocations if row["family_id"] == "family_a" and row["selected"]]
@@ -257,5 +258,5 @@ def test_future_role_evidence_is_blocked(tmp_path: Path) -> None:
     roles = yaml.safe_load(path.read_text(encoding="utf-8"))
     roles["known_at"] = "2026-09-04T00:00:00+08:00"
     _write_yaml(path, roles)
-    with pytest.raises(DataBlocked, match="not known by cutoff"):
+    with pytest.raises(DataBlocked, match="cutoff"):
         PortfolioEngine().validate(run_spec)

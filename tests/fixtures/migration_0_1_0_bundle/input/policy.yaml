@@ -1,0 +1,27 @@
+schema_version: portfolio_policy/1.0
+decision_level: STRATEGY_BUDGET
+return_column: net_return
+scenario_id: next_vwap_15bp_2pct
+objective:
+  risk_aversion: 1.0
+  tail_aversion: 0.0
+  weight_change_penalty: 0.0
+  uncertainty_penalty: 0.0
+  covariance_shrinkage: 0.25
+  cvar_alpha: 0.95
+constraints:
+  min_cash: 0.2
+  max_total_allocation: 0.8
+  default_max_strategy_weight: 0.45
+  role_min_allocations:
+    PROTECTION: 0.1
+  role_max_allocations:
+    RETURN: 0.45
+    PROTECTION: 0.35
+family_selection:
+  max_combinations: 10
+  max_versions_per_family: 3
+solver:
+  method: SLSQP
+  max_iterations: 1000
+  tolerance: 1.0e-10
