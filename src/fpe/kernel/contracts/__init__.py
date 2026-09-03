@@ -20,6 +20,7 @@ from fpe.kernel.contracts.common import (
     ValidationResult,
 )
 from fpe.kernel.contracts.cost import CostModelSnapshot, SymbolCostParams
+from fpe.kernel.contracts.evidence import EvidenceRecord
 from fpe.kernel.contracts.execution import ExecutionBundleRef, ExecutionEvent, ExecutionEventType
 from fpe.kernel.contracts.market import IndicatorEstimate, MarketStateSnapshot
 from fpe.kernel.contracts.portfolio import Holding, PendingOrder, PortfolioState
@@ -39,6 +40,7 @@ __all__ = [
     "DecisionLevel",
     "DecisionSolution",
     "Diagnostic",
+    "EvidenceRecord",
     "ExecutionBundleRef",
     "ExecutionEvent",
     "ExecutionEventType",
