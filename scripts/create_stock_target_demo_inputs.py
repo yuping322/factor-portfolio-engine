@@ -164,7 +164,7 @@ def main() -> None:
             },
             "constraints": {"min_cash": 0.2, "default_max_position_weight": 0.15},
             "horizon_merge_mode": "SELECT_NEAREST",
-            "solver": {"backend": "OSQP", "max_iterations": 4000, "eps_abs": 1e-6, "eps_rel": 1e-6},
+            "solver": {"backend": "OSQP", "max_iterations": 20000, "eps_abs": 1e-6, "eps_rel": 1e-6},
         },
     )
 

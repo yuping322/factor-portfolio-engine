@@ -1274,7 +1274,7 @@ W-X-6 ────────────────────────�
 3. 开始 Shadow/Paper 运行（先用模拟数据验证证据门禁逻辑本身是对的），为 P5 的监控信号积累输入，
    为未来评估 P6 门禁积累证据。
 
-## 16. 批次 9：本地闭环收敛与规模化验证（进行中）
+## 16. 批次 9：本地闭环收敛与规模化验证
 
 **背景**：批次 1–8 交付后复盘发现两个问题——(a) `storage/object_store.py` 是一个从未被
 `orchestrator`/`engine` 使用、只有自己测试覆盖自己的"可插拔对象存储 Protocol"，实际上是给一个从未
@@ -1295,3 +1295,58 @@ W-X-6 ────────────────────────�
   的是六种真实不同的数据形状（StrategyRelease/AlphaSnapshot/PortfolioState/RiskModel/CostModel/
   TradingRestrictions），是目标架构明确要求的 Kernel/Pack/Provider 分层（P0），不是给不存在的后端
   留的空协议。
+
+### 16.1 对抗性/规模化数据（对应 W-P3 的"数百至数千标的"目标）
+
+新增 `tests/test_stock_target_adversarial.py`（15 个测试），分两层：
+
+- **纯求解器层**（绕开 provider/parsing 开销，可以把标的数推到 2000）：20/100/500/1000/2000 标的
+  的规模测试；近奇异因子协方差；标的被完全锁死（不能买也不能卖）；持仓超过自身上限且不可卖导致的
+  真正不可行（断言 fail-closed，不是给错答案）；`participation_cap=0`；极端 Alpha 量级；大规模全零
+  Alpha 场景（合法落在 `optimal_inaccurate`，不是 bug）。
+- **全引擎层**（真实 RunSpec/`PortfolioEngine`，120 标的）：完整 validate/optimize/audit/replay 链路；
+  数值型 PRIMARY 失败（极小 `max_iterations`）经降级阶梯干净地落到 `CASH_FALLBACK`；一个已锁死且
+  超过自身上限的持仓在任何降级目标下都无解，无论是否声明降级阶梯都必须 fail-closed（这是数据/策略
+  冲突，不是降级阶梯该救的）。
+
+### 16.2 标准参数配置（对应待办第 5 点，仅第一层：固定配置，不做自动重试）
+
+`kernel/solver_tuning.py` 新增 `recommended_max_iterations(num_symbols)`：一张按标的规模分档的
+**静态**查表（当前：≤200→20000，≤750→60000，≤2000→150000），供 Policy 编写者在 `policy.yaml` 里
+显式写入 `solver.max_iterations`，不是运行时自动决定，更不是失败后重试。`StockTargetSolverPolicy`
+的默认值同步从 4000 提高到 20000。
+
+**跑出来的结果，直接回答"合理且固定参数真的不能解决问题"这个问题**：
+
+1. `test_fixed_global_default_is_insufficient_beyond_small_scale` 证实单一全局常量（原 20000）在
+   500 标的规模下必然失败（`user_limit`）——这是"要不要分档"这件事本身的证据，不是假设。
+2. 按规模分档后，2000 标的以内全部可解（最慢的 2000 标的用例约 24 秒），这部分"固定参数"就够。
+3. 但 `tests/test_p6_evidence_simulation.py` 的 65 天模拟运行（见 16.3）中，即使标的数只有 10（远
+   在最小档以内），第 60 天仍然在原"≤50→4000"这一档上真实失败——不是规模问题，是特定 Alpha/持仓/
+   协方差组合导致的实例级数值难度。这说明**分档表能显著降低失败概率，但不能从结构上保证消除失败**：
+   规模只是影响求解难度的一个维度，不是全部。处置方式是把最小档的迭代预算提高到与其他档一致
+   （20000），验证后问题消失，并把这次模拟直接留作回归测试，而不是就此改成"失败了就自动加大预算重
+   试"——按待办要求，自动化重试留到第一层证明不够用之后再做，目前只做了参数上调这一步,且这一步已经
+   解决了目前找到的所有已知失败。
+
+结论：**第一层（固定但按规模分档的标准配置）在目前构造的对抗性场景下是够用的**，包括规模测试和
+65 天连续模拟都全部转为 OPTIMAL/OPTIMAL_INACCURATE。是否需要第二层（失败后自动收紧参数重试，仍不
+触碰硬约束）留到以后出现"分档表也解决不了"的真实场景再启动,而不是现在预先建。
+
+### 16.3 模拟证据链路（对应待办第 4 点）
+
+新增 `src/fpe/monitoring/evidence_assembly.py`：`assemble_evidence_record()` 从一段真实跑过的
+`DailyRunRecord` 序列（而不是手填的数字）推导出 `EvidenceRecord` 的 `evaluation_start`/
+`evaluation_end`/`sample_size`，并在交给 P6 门禁之前先做一次数据质量地板检查（`solve_success_rate`
+不足、`audit_failure_rate` 超标都直接拒绝组装）——避免"跑够 60 天但大部分是失败"被误当成合格证据。
+
+`tests/test_p6_evidence_simulation.py` 用真实 `PortfolioEngine`（真实 CVXPY 求解、真实审计、真实
+replay）跑 60+ 天模拟 Shadow 序列(每天的目标全部按"完全成交"简化为下一天的起始持仓)，证明:
+
+- 10 天历史正确判定证据不足;
+- 65 天但每 3 天故意注入失败的历史,在组装阶段就被拒绝(不到门禁那一步),即使天数和样本数都够;
+- 65 天全部成功的历史组装出的证据能通过门禁,然后如预期落在 `NotImplementedMode`——通过门禁不等于
+  能力已实现。
+
+这验证的是"历史 → 证据 → 门禁"整条链路的逻辑正确性,不是真实证据本身;`EvidenceRecord`/
+`single_period_shortfall_summary` 里都显式标注"SIMULATED / not real evidence"。

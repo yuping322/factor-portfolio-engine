@@ -388,8 +388,22 @@ _ALLOWED_SOLVER_BACKENDS = ("OSQP", "CLARABEL")
 
 @dataclass(frozen=True)
 class StockTargetSolverPolicy:
+    """The standard solver parameter set (W-P5-x follow-up, "batch 9"):
+    one fixed, reasonable configuration used uniformly across scenarios,
+    not tuned per-fixture. ``max_iterations=20000`` was raised from
+    OSQP's library default of 4000 because a near-degenerate problem
+    (e.g. Alpha driven to ~zero for a whole strategy) needs more ADMM
+    iterations to certify optimality at ``eps_abs=eps_rel=1e-6`` than a
+    typical well-signaled problem does — see
+    tests/test_stock_target_adversarial.py for the scenario matrix this
+    default is validated against. If a real deployment later finds
+    scenarios this standard genuinely cannot solve (not "someone forgot
+    to raise a test fixture's iteration count" but a class of problem
+    that needs different numerics), that is the trigger to design
+    automatic retry/relaxation — not before."""
+
     backend: str = "OSQP"
-    max_iterations: int = 4000
+    max_iterations: int = 20000
     eps_abs: float = 1e-6
     eps_rel: float = 1e-6
 
@@ -476,7 +490,7 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
         raise PolicyError(f"unsupported solver backend: {backend}")
     solver = StockTargetSolverPolicy(
         backend=backend,
-        max_iterations=int(solver_raw.get("max_iterations", 4000)),
+        max_iterations=int(solver_raw.get("max_iterations", 20000)),
         eps_abs=float(solver_raw.get("eps_abs", 1e-6)),
         eps_rel=float(solver_raw.get("eps_rel", 1e-6)),
     )
