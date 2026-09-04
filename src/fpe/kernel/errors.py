@@ -46,3 +46,15 @@ class InfrastructureError(FpeError):
 class NotImplementedMode(FpeError):
     code = "NOT_IMPLEMENTED_MODE"
 
+
+class EvidenceInsufficient(FpeError):
+    """Raised by a P6-and-beyond capability (multi-period control, fill
+    probability models, intraday replanning) when no EvidenceRecord — or
+    an insufficient one — was supplied. ADR-0002 section 6 and
+    target-system.md section 12 (P6) gate these capabilities on evidence
+    from stable Paper/production data that a capability itself cannot
+    generate; this is a distinct error from ModelBlocked so that "missing
+    approved evidence" is never confused with an ordinary input/capacity
+    problem."""
+
+    code = "EVIDENCE_INSUFFICIENT"

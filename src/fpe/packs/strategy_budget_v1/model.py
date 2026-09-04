@@ -2,21 +2,32 @@ from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Mapping
 
 import numpy as np
 from scipy.optimize import minimize
 
 from fpe.kernel.contracts import (
-    AllocationRow,
+    AuditResult,
+    DecisionLevel,
     Diagnostic,
+    RunContext,
     RunStatus,
     Severity,
+    ValidationResult,
+)
+from fpe.kernel.decision_spi import DecisionInputs
+from fpe.kernel.diagnostics import DiagnosticCode, make_diagnostic
+from fpe.kernel.errors import AuditFailure, ModelBlocked, SolverFailure
+from fpe.kernel.hashing import quantize_float
+from fpe.kernel.policy import CompiledPolicy, FallbackStage, StrategyBudgetPolicy
+from fpe.packs.strategy_budget_v1.types import (
+    AllocationRow,
+    ShortAlphaStrategyInputs,
     StrategyBudgetSolution,
     StrategyDataset,
 )
-from fpe.kernel.errors import AuditFailure, ModelBlocked, SolverFailure
-from fpe.kernel.policy import StrategyBudgetPolicy
 
 
 @dataclass(frozen=True)
@@ -78,10 +89,7 @@ def _family_combinations(
         )
     if not choices:
         return (tuple(sorted(ungrouped)),)
-    return tuple(
-        tuple(sorted([*ungrouped, *selected]))
-        for selected in itertools.product(*choices)
-    )
+    return tuple(tuple(sorted([*ungrouped, *selected])) for selected in itertools.product(*choices))
 
 
 def _empirical_cvar(portfolio_returns: np.ndarray, alpha: float) -> float:
@@ -135,9 +143,7 @@ def _solve_candidate(
         mask = np.asarray(
             [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
         )
-        constraints.append(
-            {"type": "ineq", "fun": lambda x, mask=mask, cap=cap: cap - mask @ x[q_slice]}
-        )
+        constraints.append({"type": "ineq", "fun": lambda x, mask=mask, cap=cap: cap - mask @ x[q_slice]})
     for role, floor in sorted(policy.role_min_allocations.items()):
         mask = np.asarray(
             [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
@@ -193,10 +199,10 @@ def _solve_candidate(
 
 def _audit(
     dataset: StrategyDataset,
-    result: _CandidateResult,
+    included_ids: tuple[str, ...],
+    weights: np.ndarray,
     policy: StrategyBudgetPolicy,
 ) -> dict[str, object]:
-    weights = result.weights
     violations: list[str] = []
     role_allocations: dict[str, float] = {}
     if not np.isfinite(weights).all():
@@ -205,13 +211,13 @@ def _audit(
         violations.append("NEGATIVE_WEIGHT")
     if float(weights.sum()) > policy.max_total_allocation + 1e-7:
         violations.append("TOTAL_ALLOCATION_EXCEEDED")
-    for sid, weight in zip(result.included_ids, weights, strict=True):
+    for sid, weight in zip(included_ids, weights, strict=True):
         if weight > dataset.metadata[sid].max_weight + 1e-7:
             violations.append(f"STRATEGY_CAP_EXCEEDED:{sid}")
     for role, cap in policy.role_max_allocations.items():
         total = sum(
             float(weight)
-            for sid, weight in zip(result.included_ids, weights, strict=True)
+            for sid, weight in zip(included_ids, weights, strict=True)
             if role in dataset.metadata[sid].role.qualified_functions
         )
         role_allocations[role] = total
@@ -222,7 +228,7 @@ def _audit(
             role,
             sum(
                 float(weight)
-                for sid, weight in zip(result.included_ids, weights, strict=True)
+                for sid, weight in zip(included_ids, weights, strict=True)
                 if role in dataset.metadata[sid].role.qualified_functions
             ),
         )
@@ -230,7 +236,7 @@ def _audit(
         if total < floor - 1e-7:
             violations.append(f"ROLE_FLOOR_NOT_MET:{role}")
     family_positive: dict[str, int] = {}
-    for sid, weight in zip(result.included_ids, weights, strict=True):
+    for sid, weight in zip(included_ids, weights, strict=True):
         family = dataset.metadata[sid].family_id
         if family and weight > policy.selection_epsilon:
             family_positive[family] = family_positive.get(family, 0) + 1
@@ -254,9 +260,43 @@ def _audit(
 class StrategyBudgetModel:
     plugin_id = "fpe.decision.strategy_budget"
     plugin_version = "1.0.0"
+    decision_level = DecisionLevel.STRATEGY_BUDGET
 
-    def optimize(self, dataset: StrategyDataset, policy: StrategyBudgetPolicy) -> StrategyBudgetSolution:
-        for role, floor in policy.role_min_allocations.items():
+    def validate_inputs(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> ValidationResult:
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        diagnostics: list[Diagnostic] = []
+        for role, floor in budget_policy.role_min_allocations.items():
+            qualified_capacity = sum(
+                dataset.metadata[sid].max_weight
+                for sid in dataset.strategy_ids
+                if role in dataset.metadata[sid].role.qualified_functions
+            )
+            if qualified_capacity + 1e-12 < floor:
+                return ValidationResult(
+                    ok=False,
+                    diagnostics=(
+                        make_diagnostic(
+                            DiagnosticCode.INSUFFICIENT_EVIDENCE,
+                            component_id=self.plugin_id,
+                            message=(
+                                f"role floor cannot be met for {role}: "
+                                f"required={floor}, capacity={qualified_capacity}"
+                            ),
+                            severity=Severity.BLOCK,
+                        ),
+                    ),
+                )
+        return ValidationResult(ok=True, diagnostics=tuple(diagnostics))
+
+    def optimize(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> StrategyBudgetSolution:
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        for role, floor in budget_policy.role_min_allocations.items():
             qualified_capacity = sum(
                 dataset.metadata[sid].max_weight
                 for sid in dataset.strategy_ids
@@ -266,27 +306,38 @@ class StrategyBudgetModel:
                 raise ModelBlocked(
                     f"role floor cannot be met for {role}: required={floor}, capacity={qualified_capacity}"
                 )
-        robust_mean, _ = _risk_inputs(np.asarray(dataset.returns, dtype=float), policy)
-        combinations = _family_combinations(dataset, robust_mean, policy)
+        robust_mean, _ = _risk_inputs(np.asarray(dataset.returns, dtype=float), budget_policy)
+        combinations = _family_combinations(dataset, robust_mean, budget_policy)
         successes: list[_CandidateResult] = []
         failures: list[str] = []
         for included in combinations:
             try:
-                successes.append(_solve_candidate(dataset, included, policy))
+                successes.append(_solve_candidate(dataset, included, budget_policy))
             except SolverFailure as exc:
                 failures.append(str(exc))
         if not successes:
             raise SolverFailure("all family candidates failed: " + "; ".join(failures))
         best = min(successes, key=lambda item: (item.objective, item.included_ids))
-        audit = _audit(dataset, best, policy)
+
+        precision = policy.decision_precision.weight
+        quantized_weights = np.asarray(
+            [quantize_float(float(w), precision) for w in best.weights], dtype=float
+        )
+        best = replace(best, weights=quantized_weights)
+
+        audit = _audit(dataset, best.included_ids, best.weights, budget_policy)
         selected_map = {
             sid: float(weight) for sid, weight in zip(best.included_ids, best.weights, strict=True)
         }
         allocations: list[AllocationRow] = []
         for sid in dataset.strategy_ids:
             weight = selected_map.get(sid, 0.0)
-            selected = weight > policy.selection_epsilon
-            reason = "SELECTED" if selected else ("FAMILY_NOT_SELECTED" if sid not in best.included_ids else "ZERO_OPTIMAL_WEIGHT")
+            selected = weight > budget_policy.selection_epsilon
+            reason = (
+                "SELECTED"
+                if selected
+                else ("FAMILY_NOT_SELECTED" if sid not in best.included_ids else "ZERO_OPTIMAL_WEIGHT")
+            )
             meta = dataset.metadata[sid]
             allocations.append(
                 AllocationRow(
@@ -302,25 +353,24 @@ class StrategyBudgetModel:
         total_weights = np.asarray([selected_map.get(sid, 0.0) for sid in best.included_ids])
         expected_daily = float(best.robust_mean @ total_weights)
         variance = float(total_weights @ best.covariance @ total_weights)
+        cash_weight = quantize_float(max(0.0, 1.0 - float(total_weights.sum())), precision)
         diagnostics = tuple(
-            [
-                Diagnostic(
-                    code="FAMILY_CANDIDATE_SOLVER_FAILED",
-                    severity=Severity.WARNING,
-                    component_id=self.plugin_id,
-                    message=message,
-                )
-                for message in failures
-            ]
+            make_diagnostic(
+                DiagnosticCode.FAMILY_CANDIDATE_SOLVER_FAILED,
+                component_id=self.plugin_id,
+                message=message,
+                overrides=policy.diagnostic_severity_overrides,
+            )
+            for message in failures
         )
         return StrategyBudgetSolution(
             status=RunStatus.OPTIMAL,
             allocations=tuple(allocations),
             expected_daily_return=expected_daily,
-            expected_annual_return=expected_daily * policy.annualization,
-            predicted_annual_volatility=math.sqrt(max(variance, 0.0) * policy.annualization),
+            expected_annual_return=expected_daily * budget_policy.annualization,
+            predicted_annual_volatility=math.sqrt(max(variance, 0.0) * budget_policy.annualization),
             predicted_daily_cvar=best.daily_cvar,
-            cash_weight=max(0.0, 1.0 - float(total_weights.sum())),
+            cash_weight=cash_weight,
             objective_value=best.objective,
             solver_metadata={
                 **best.solver_metadata,
@@ -331,3 +381,136 @@ class StrategyBudgetModel:
             audit=audit,
             diagnostics=diagnostics,
         )
+
+    def audit(
+        self, solution: StrategyBudgetSolution, inputs: DecisionInputs, policy: CompiledPolicy
+    ) -> AuditResult:
+        """The Pack's own fast self-audit on a published solution. Distinct
+        from the kernel's independent post-solve auditor (W-X-4), which
+        re-parses raw input files rather than trusting this Pack's own
+        loaded dataset object."""
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        included_ids = tuple(row.strategy_id for row in solution.allocations if row.selected)
+        weights = np.asarray([row.allocation for row in solution.allocations if row.selected], dtype=float)
+        try:
+            detail = _audit(dataset, included_ids, weights, budget_policy)
+        except AuditFailure as exc:
+            return AuditResult(status="AUDIT_FAILED", violations=tuple(str(exc).split(",")))
+        return AuditResult(status="PASS", violations=(), detail=detail)
+
+    def fallback_solution(
+        self, context: RunContext, inputs: DecisionInputs, policy: CompiledPolicy, stage: FallbackStage
+    ) -> StrategyBudgetSolution:
+        """Closed-form fallback stages over the input's current weights —
+        no solver call. Supports the three non-PRIMARY objectives the
+        fallback ladder can declare (W-X-3): holding the current book,
+        uniformly de-risking it, or moving fully to cash."""
+        dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        precision = policy.decision_precision.weight
+        objective = stage.objective
+        overrides = dict(stage.overrides)
+
+        if objective == "CASH":
+            factor = 0.0
+        elif objective == "RISK_REDUCING_ONLY_TRADES":
+            factor = float(overrides.get("derisk_factor", 0.5))
+        elif objective == "MINIMIZE_DEVIATION_FROM_CURRENT":
+            factor = 1.0
+        else:
+            raise ModelBlocked(f"StrategyBudgetModel has no fallback_solution for objective {objective!r}")
+
+        raw_weights = {
+            sid: min(max(dataset.metadata[sid].current_weight, 0.0), dataset.metadata[sid].max_weight)
+            * factor
+            for sid in dataset.strategy_ids
+        }
+        total = sum(raw_weights.values())
+        if total > budget_policy.max_total_allocation and total > 0:
+            scale = budget_policy.max_total_allocation / total
+            raw_weights = {sid: w * scale for sid, w in raw_weights.items()}
+
+        allocations: list[AllocationRow] = []
+        for sid in dataset.strategy_ids:
+            weight = quantize_float(raw_weights[sid], precision)
+            selected = weight > budget_policy.selection_epsilon
+            meta = dataset.metadata[sid]
+            allocations.append(
+                AllocationRow(
+                    strategy_id=sid,
+                    version=meta.version,
+                    family_id=meta.family_id,
+                    allocation=weight,
+                    selected=selected,
+                    qualified_functions=meta.role.qualified_functions,
+                    reason=f"FALLBACK_{objective}",
+                )
+            )
+        included_ids = tuple(row.strategy_id for row in allocations if row.selected)
+        weights_array = np.asarray([row.allocation for row in allocations if row.selected], dtype=float)
+
+        if included_ids:
+            global_index = {sid: index for index, sid in enumerate(dataset.strategy_ids)}
+            columns = [global_index[sid] for sid in included_ids]
+            returns = np.asarray(dataset.returns[:, columns], dtype=float)
+            robust_mean, covariance = _risk_inputs(returns, budget_policy)
+            expected_daily = float(robust_mean @ weights_array)
+            variance = float(weights_array @ covariance @ weights_array)
+            daily_cvar = _empirical_cvar(returns @ weights_array, budget_policy.cvar_alpha)
+        else:
+            expected_daily = 0.0
+            variance = 0.0
+            daily_cvar = 0.0
+
+        audit = _audit(dataset, included_ids, weights_array, budget_policy)
+        cash_weight = quantize_float(max(0.0, 1.0 - float(weights_array.sum())), precision)
+        return StrategyBudgetSolution(
+            status=RunStatus.ANCHOR_FALLBACK,
+            allocations=tuple(allocations),
+            expected_daily_return=expected_daily,
+            expected_annual_return=expected_daily * budget_policy.annualization,
+            predicted_annual_volatility=math.sqrt(max(variance, 0.0) * budget_policy.annualization),
+            predicted_daily_cvar=daily_cvar,
+            cash_weight=cash_weight,
+            objective_value=0.0,
+            solver_metadata={"fallback_objective": objective, "fallback_factor": factor},
+            audit=audit,
+            diagnostics=(),
+        )
+
+    @staticmethod
+    def _tighten(base: float, multiplier: float, floor: float = 1e-3) -> float:
+        # Multiplying a zero base never tightens anything; give it a small
+        # floor so an escalating multiplier still escalates the penalty.
+        return floor * multiplier if base <= 0.0 else base * multiplier
+
+    def apply_stage_overrides(
+        self, policy: CompiledPolicy, overrides: Mapping[str, float]
+    ) -> StrategyBudgetPolicy:
+        budget_policy: StrategyBudgetPolicy = policy.extension
+        values: dict[str, float] = dict(overrides)
+        updates: dict[str, float] = {}
+        if "risk_aversion_multiplier" in values:
+            updates["risk_aversion"] = self._tighten(
+                budget_policy.risk_aversion, values["risk_aversion_multiplier"]
+            )
+        if "tail_aversion_multiplier" in values:
+            updates["tail_aversion"] = self._tighten(
+                budget_policy.tail_aversion, values["tail_aversion_multiplier"]
+            )
+        if "uncertainty_penalty_multiplier" in values:
+            updates["uncertainty_penalty"] = self._tighten(
+                budget_policy.uncertainty_penalty, values["uncertainty_penalty_multiplier"]
+            )
+        if "weight_change_penalty_multiplier" in values:
+            updates["weight_change_penalty"] = self._tighten(
+                budget_policy.weight_change_penalty, values["weight_change_penalty_multiplier"]
+            )
+        if "max_total_allocation_multiplier" in values:
+            new_total = budget_policy.max_total_allocation * float(values["max_total_allocation_multiplier"])
+            updates["max_total_allocation"] = new_total
+            updates["min_cash"] = 1.0 - new_total
+        if not updates:
+            return budget_policy
+        return replace(budget_policy, **updates)

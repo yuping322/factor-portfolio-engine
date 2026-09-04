@@ -1,0 +1,27 @@
+{
+  "component": {
+    "deterministic": true,
+    "plugin_id": "fpe.decision.strategy_budget",
+    "plugin_version": "1.0.0",
+    "runtime": {
+      "numpy": "2.4.6",
+      "pandas": "3.0.5",
+      "python": "3.11.15",
+      "scipy": "1.17.1"
+    },
+    "spi_version": "1.0"
+  },
+  "decision_sha256": "6b5d60428580264879cb4d1256a61585cd270abdd3c22050958ca9c4cb87e73e",
+  "policy_sha256": "6ecd3d4a8de61caf9675fedc3b64ceaa66cd5d88209112382fb26db7bef9ee30",
+  "portfolio_release_id": "pr-6b5d60428580264879cb",
+  "run_id": "demo_strategy_budget",
+  "schema_version": "optimizer_receipt/1.0",
+  "seed": 77,
+  "source_hashes": {
+    "base_profile": "d9904d333ad8f9f895c0a46b7b84ca0d23d517ac2bfcda3d7674b43dd8bc1f91",
+    "role_evidence": "9889b72de4f94005e41c537cbaf5d654c937decd078a256e16bcc0903fd2c191",
+    "runtime_specs.json": "166e221ed134e7177c87b1bd9162238f9cf2a13f96dfa0b8c436519d924e127f",
+    "source_manifest.json": "47364c1d6c53f0465f5eeb30b6f0d86d706675758beae2d85fb67c843f74269f",
+    "standalone_strategy_daily_pnl.parquet": "3725ba0f23847ef0e4c24e1911695af69f407c86cae026f76cf58bee7a0a1482"
+  }
+}

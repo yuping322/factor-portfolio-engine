@@ -1,11 +1,242 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
-from fpe.kernel.contracts import DecisionLevel
+from fpe.kernel.contracts import DecisionLevel, RunStatus, Severity
+from fpe.kernel.diagnostics import DiagnosticSeverityOverrides, compile_severity_overrides
 from fpe.kernel.errors import PolicyError
 from fpe.kernel.hashing import sha256_json
+
+# --------------------------------------------------------------------------
+# Common policy sections (W-P0-4): every decision level shares these.
+# --------------------------------------------------------------------------
+
+_ALLOWED_FALLBACK_OBJECTIVES = frozenset(
+    {"PRIMARY", "MINIMIZE_DEVIATION_FROM_CURRENT", "RISK_REDUCING_ONLY_TRADES", "CASH"}
+)
+
+# Each tightening override key has a fixed allowed direction: "min_1" means the
+# multiplier must be >= 1 (it can only increase a penalty), "max_1" means it must
+# be <= 1 (it can only shrink an allowance). This is what makes "the ladder may
+# only tighten, never relax a hard constraint" a compile-time-enforced property
+# instead of a code-review convention (W-X-3).
+_TIGHTEN_DIRECTION: Mapping[str, str] = {
+    "risk_aversion_multiplier": "min_1",
+    "tail_aversion_multiplier": "min_1",
+    "uncertainty_penalty_multiplier": "min_1",
+    "weight_change_penalty_multiplier": "min_1",
+    "max_turnover_multiplier": "max_1",
+    "max_total_allocation_multiplier": "max_1",
+    "derisk_factor": "max_1",
+}
+
+
+@dataclass(frozen=True)
+class FallbackStage:
+    stage: str
+    status_on_success: RunStatus
+    objective: str = "PRIMARY"
+    overrides: Mapping[str, float] = field(default_factory=dict)
+    trade_direction: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage": self.stage,
+            "status_on_success": self.status_on_success.value,
+            "objective": self.objective,
+            "overrides": dict(self.overrides),
+            "trade_direction": self.trade_direction,
+        }
+
+
+@dataclass(frozen=True)
+class StalenessPolicy:
+    default_severity: Severity = Severity.BLOCK
+
+
+@dataclass(frozen=True)
+class AuditTolerance:
+    absolute: float = 1e-7
+
+
+@dataclass(frozen=True)
+class DecisionPrecision:
+    weight: float = 1e-8
+    money: float = 1e-6
+
+
+@dataclass(frozen=True)
+class CompiledPolicy:
+    """The common envelope around every decision level's mode-specific policy.
+
+    ``extension`` holds the compiled mode-specific policy (e.g.
+    StrategyBudgetPolicy). Application and orchestration code depends only
+    on this common envelope; a Pack reaches into ``extension`` for its own
+    fields.
+    """
+
+    schema_version: str
+    decision_level: DecisionLevel
+    raw: Mapping[str, Any]
+    sha256: str
+    fallback_ladder: tuple[FallbackStage, ...]
+    staleness: StalenessPolicy
+    audit_tolerance: AuditTolerance
+    decision_precision: DecisionPrecision
+    diagnostic_severity_overrides: DiagnosticSeverityOverrides
+    extension: Any
+
+
+def _compile_fallback_ladder(raw: Any) -> tuple[FallbackStage, ...]:
+    items = raw if isinstance(raw, list) else []
+    if not items:
+        # No ladder declared: preserve current strict behavior (solve once, fail
+        # closed on any error) as a single PRIMARY stage.
+        return (FallbackStage(stage="PRIMARY", status_on_success=RunStatus.OPTIMAL, objective="PRIMARY"),)
+    stages: list[FallbackStage] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            raise PolicyError("fallback_ladder entries must be mappings")
+        stage_name = str(item.get("stage", ""))
+        if not stage_name:
+            raise PolicyError("fallback_ladder entry requires 'stage'")
+        if index == 0 and stage_name != "PRIMARY":
+            raise PolicyError("fallback_ladder must start with stage PRIMARY")
+        objective = str(item.get("objective", "PRIMARY"))
+        if objective not in _ALLOWED_FALLBACK_OBJECTIVES:
+            raise PolicyError(f"unsupported fallback objective: {objective}")
+        raw_status = str(item.get("status_on_success", "OPTIMAL"))
+        try:
+            status_on_success = RunStatus(raw_status)
+        except ValueError as exc:
+            raise PolicyError(f"invalid status_on_success in fallback_ladder: {raw_status}") from exc
+        overrides: dict[str, float] = {}
+        for key, value in dict(item.get("overrides") or {}).items():
+            direction = _TIGHTEN_DIRECTION.get(str(key))
+            if direction is None:
+                raise PolicyError(f"unsupported fallback override key: {key}")
+            numeric = float(value)
+            if direction == "min_1" and numeric < 1.0:
+                raise PolicyError(f"fallback override {key} must tighten (>= 1.0), got {numeric}")
+            if direction == "max_1" and numeric > 1.0:
+                raise PolicyError(f"fallback override {key} must tighten (<= 1.0), got {numeric}")
+            overrides[str(key)] = numeric
+        trade_direction = item.get("trade_direction")
+        if trade_direction is not None and trade_direction != "RISK_REDUCING_ONLY":
+            raise PolicyError(f"unsupported trade_direction: {trade_direction}")
+        stages.append(
+            FallbackStage(
+                stage=stage_name,
+                status_on_success=status_on_success,
+                objective=objective,
+                overrides=overrides,
+                trade_direction=trade_direction,
+            )
+        )
+    if stages[0].stage != "PRIMARY":
+        raise PolicyError("fallback_ladder must start with stage PRIMARY")
+    return tuple(stages)
+
+
+def _compile_staleness(raw: Mapping[str, Any]) -> StalenessPolicy:
+    value = str(raw.get("default_severity", "BLOCK"))
+    try:
+        severity = Severity(value)
+    except ValueError as exc:
+        raise PolicyError(f"invalid staleness.default_severity: {value}") from exc
+    if severity is Severity.INFO:
+        raise PolicyError("staleness.default_severity may not be below WARNING")
+    return StalenessPolicy(default_severity=severity)
+
+
+def _compile_audit_tolerance(raw: Mapping[str, Any], solver_eps: float | None) -> AuditTolerance:
+    # 1e-5 by default: an order of magnitude looser than a typical solver's own
+    # convergence tolerance (SLSQP ~1e-10, OSQP ~1e-6), so solver noise never
+    # reads as an audit violation while still catching real constraint breaches.
+    absolute = float(raw.get("absolute", 1e-5))
+    if absolute <= 0:
+        raise PolicyError("audit_tolerance.absolute must be positive")
+    if solver_eps is not None and absolute <= solver_eps:
+        raise PolicyError(
+            f"audit_tolerance.absolute ({absolute}) must exceed the solver's own tolerance "
+            f"({solver_eps}), or solver convergence noise will be flagged as a violation"
+        )
+    return AuditTolerance(absolute=absolute)
+
+
+def _compile_decision_precision(raw: Mapping[str, Any]) -> DecisionPrecision:
+    weight = float(raw.get("weight", 1e-8))
+    money = float(raw.get("money", 1e-6))
+    if weight <= 0 or money <= 0:
+        raise PolicyError("decision_precision values must be positive")
+    return DecisionPrecision(weight=weight, money=money)
+
+
+ExtensionCompiler = Callable[[Mapping[str, Any]], Any]
+_EXTENSION_COMPILERS: dict[DecisionLevel, ExtensionCompiler] = {}
+
+
+def register_policy_compiler(level: DecisionLevel, compiler: ExtensionCompiler) -> None:
+    if level in _EXTENSION_COMPILERS:
+        raise ValueError(f"policy compiler already registered for {level.value}")
+    _EXTENSION_COMPILERS[level] = compiler
+
+
+def compile_policy(raw: Mapping[str, Any]) -> CompiledPolicy:
+    if str(raw.get("schema_version")) != "portfolio_policy/1.0":
+        raise PolicyError("unsupported policy schema; expected portfolio_policy/1.0")
+    try:
+        decision_level = DecisionLevel(str(raw.get("decision_level")))
+    except ValueError as exc:
+        raise PolicyError("decision_level must be STRATEGY_BUDGET or STOCK_TARGET") from exc
+    compiler = _EXTENSION_COMPILERS.get(decision_level)
+    if compiler is None:
+        raise PolicyError(f"no policy compiler registered for decision_level {decision_level.value}")
+    extension = compiler(raw)
+
+    common_raw = dict(raw.get("common") or {})
+    fallback_ladder = _compile_fallback_ladder(common_raw.get("fallback_ladder"))
+    staleness = _compile_staleness(dict(common_raw.get("staleness") or {}))
+    solver_eps = getattr(getattr(extension, "solver", None), "tolerance", None)
+    audit_tolerance = _compile_audit_tolerance(dict(common_raw.get("audit_tolerance") or {}), solver_eps)
+    decision_precision = _compile_decision_precision(dict(common_raw.get("decision_precision") or {}))
+    severity_overrides = compile_severity_overrides(
+        {str(k): str(v) for k, v in dict(common_raw.get("diagnostic_severity_overrides") or {}).items()}
+    )
+
+    normalized = {
+        "schema_version": "portfolio_policy/1.0",
+        "decision_level": decision_level.value,
+        "extension": dict(getattr(extension, "raw", {})),
+        "common": {
+            "fallback_ladder": [stage.to_dict() for stage in fallback_ladder],
+            "staleness": {"default_severity": staleness.default_severity.value},
+            "audit_tolerance": {"absolute": audit_tolerance.absolute},
+            "decision_precision": {"weight": decision_precision.weight, "money": decision_precision.money},
+            "diagnostic_severity_overrides": {
+                code.value: severity.value for code, severity in severity_overrides.overrides.items()
+            },
+        },
+    }
+    return CompiledPolicy(
+        schema_version="portfolio_policy/1.0",
+        decision_level=decision_level,
+        raw=normalized,
+        sha256=sha256_json(normalized),
+        fallback_ladder=fallback_ladder,
+        staleness=staleness,
+        audit_tolerance=audit_tolerance,
+        decision_precision=decision_precision,
+        diagnostic_severity_overrides=severity_overrides,
+        extension=extension,
+    )
+
+
+# --------------------------------------------------------------------------
+# STRATEGY_BUDGET extension (unchanged optimization semantics from 0.1.0,
+# now registered as this decision level's policy compiler).
+# --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -59,9 +290,7 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     max_total = float(constraints.get("max_total_allocation", 1.0 - min_cash))
     if abs(max_total - (1.0 - min_cash)) > 1e-9:
         raise PolicyError("max_total_allocation must equal 1 - min_cash")
-    role_floors = {
-        str(k): float(v) for k, v in dict(constraints.get("role_min_allocations") or {}).items()
-    }
+    role_floors = {str(k): float(v) for k, v in dict(constraints.get("role_min_allocations") or {}).items()}
     role_caps = {str(k): float(v) for k, v in dict(constraints.get("role_max_allocations") or {}).items()}
     allowed_roles = {"RETURN", "PROTECTION", "DIVERSIFICATION", "EXECUTION"}
     invalid_roles = sorted((set(role_floors) | set(role_caps)) - allowed_roles)
@@ -144,3 +373,163 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         raw=normalized,
         sha256=sha256_json(normalized),
     )
+
+
+register_policy_compiler(DecisionLevel.STRATEGY_BUDGET, compile_strategy_budget_policy)
+
+
+# --------------------------------------------------------------------------
+# STOCK_TARGET extension (P3, implementation-plan.md W-P3-14).
+# --------------------------------------------------------------------------
+
+_ALLOWED_HORIZON_MERGE_MODES = ("SELECT_NEAREST", "INVERSE_VARIANCE_WEIGHTED")
+_ALLOWED_SOLVER_BACKENDS = ("OSQP", "CLARABEL")
+
+
+@dataclass(frozen=True)
+class StockTargetSolverPolicy:
+    """The standard solver parameter set (W-P5-x follow-up, "batch 9"):
+    one fixed, reasonable configuration used uniformly across scenarios,
+    not tuned per-fixture. ``max_iterations=20000`` was raised from
+    OSQP's library default of 4000 because a near-degenerate problem
+    (e.g. Alpha driven to ~zero for a whole strategy) needs more ADMM
+    iterations to certify optimality at ``eps_abs=eps_rel=1e-6`` than a
+    typical well-signaled problem does — see
+    tests/test_stock_target_adversarial.py for the scenario matrix this
+    default is validated against. If a real deployment later finds
+    scenarios this standard genuinely cannot solve (not "someone forgot
+    to raise a test fixture's iteration count" but a class of problem
+    that needs different numerics), that is the trigger to design
+    automatic retry/relaxation — not before."""
+
+    backend: str = "OSQP"
+    max_iterations: int = 20000
+    eps_abs: float = 1e-6
+    eps_rel: float = 1e-6
+
+    @property
+    def tolerance(self) -> float:
+        # Alias so the common section's audit-tolerance-vs-solver-eps cross
+        # check (compile_policy) engages the same way it does for
+        # STRATEGY_BUDGET's SolverPolicy.tolerance.
+        return self.eps_abs
+
+
+@dataclass(frozen=True)
+class StockTargetPolicy:
+    schema_version: str
+    decision_level: DecisionLevel
+    decision_horizon_days: int
+    risk_aversion: float
+    uncertainty_penalty: float
+    turnover_penalty: float
+    correlation_inflation: float
+    min_cash: float
+    default_max_position_weight: float
+    horizon_merge_mode: str
+    dynamic_feedback_enabled: bool = False
+    solver: StockTargetSolverPolicy = field(default_factory=StockTargetSolverPolicy)
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    sha256: str = ""
+
+
+def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
+    if str(raw.get("schema_version")) != "portfolio_policy/1.0":
+        raise PolicyError("unsupported policy schema; expected portfolio_policy/1.0")
+    try:
+        decision_level = DecisionLevel(str(raw.get("decision_level")))
+    except ValueError as exc:
+        raise PolicyError("decision_level must be STRATEGY_BUDGET or STOCK_TARGET") from exc
+    if decision_level is not DecisionLevel.STOCK_TARGET:
+        raise PolicyError("this compiler only supports STOCK_TARGET")
+
+    objective = dict(raw.get("objective") or {})
+    constraints = dict(raw.get("constraints") or {})
+    solver_raw = dict(raw.get("solver") or {})
+
+    decision_horizon_days = int(raw.get("decision_horizon_days", 5))
+    if decision_horizon_days <= 0:
+        raise PolicyError("decision_horizon_days must be positive")
+    risk_aversion = float(objective.get("risk_aversion", 4.0))
+    uncertainty_penalty = float(objective.get("uncertainty_penalty", 1.0))
+    turnover_penalty = float(objective.get("turnover_penalty", 0.0))
+    correlation_inflation = float(objective.get("correlation_inflation", 1.0))
+    for name, value in (
+        ("risk_aversion", risk_aversion),
+        ("uncertainty_penalty", uncertainty_penalty),
+        ("turnover_penalty", turnover_penalty),
+    ):
+        if value < 0:
+            raise PolicyError(f"{name} must be non-negative")
+    if correlation_inflation < 1.0:
+        raise PolicyError(
+            "correlation_inflation must be >= 1.0 (it can only widen, never narrow, uncertainty)"
+        )
+
+    min_cash = float(constraints.get("min_cash", 0.2))
+    default_max_position_weight = float(constraints.get("default_max_position_weight", 0.05))
+    if not 0.0 <= min_cash <= 1.0:
+        raise PolicyError("min_cash must be in [0, 1]")
+    if not 0.0 < default_max_position_weight <= 1.0:
+        raise PolicyError("default_max_position_weight must be in (0, 1]")
+
+    horizon_merge_mode = str(raw.get("horizon_merge_mode", "SELECT_NEAREST"))
+    if horizon_merge_mode not in _ALLOWED_HORIZON_MERGE_MODES:
+        raise PolicyError(f"unsupported horizon_merge_mode: {horizon_merge_mode}")
+
+    # P5 (implementation-plan.md W-P5-4): whether this run's applicability
+    # computation may be adjusted by monitoring/degradation.py's realized-
+    # performance signals. Off by default — a policy that never sets this
+    # gets exactly P3's static behavior, and the same run replayed with
+    # this flag toggled either way must still replay deterministically
+    # given the same inputs (the flag is itself part of the hashed policy).
+    dynamic_feedback_enabled = bool(raw.get("dynamic_feedback_enabled", False))
+
+    backend = str(solver_raw.get("backend", "OSQP"))
+    if backend not in _ALLOWED_SOLVER_BACKENDS:
+        raise PolicyError(f"unsupported solver backend: {backend}")
+    solver = StockTargetSolverPolicy(
+        backend=backend,
+        max_iterations=int(solver_raw.get("max_iterations", 20000)),
+        eps_abs=float(solver_raw.get("eps_abs", 1e-6)),
+        eps_rel=float(solver_raw.get("eps_rel", 1e-6)),
+    )
+
+    normalized = {
+        "schema_version": "portfolio_policy/1.0",
+        "decision_level": decision_level.value,
+        "decision_horizon_days": decision_horizon_days,
+        "risk_aversion": risk_aversion,
+        "uncertainty_penalty": uncertainty_penalty,
+        "turnover_penalty": turnover_penalty,
+        "correlation_inflation": correlation_inflation,
+        "min_cash": min_cash,
+        "default_max_position_weight": default_max_position_weight,
+        "horizon_merge_mode": horizon_merge_mode,
+        "dynamic_feedback_enabled": dynamic_feedback_enabled,
+        "solver": {
+            "backend": solver.backend,
+            "max_iterations": solver.max_iterations,
+            "eps_abs": solver.eps_abs,
+            "eps_rel": solver.eps_rel,
+        },
+    }
+    return StockTargetPolicy(
+        schema_version="portfolio_policy/1.0",
+        decision_level=decision_level,
+        decision_horizon_days=decision_horizon_days,
+        risk_aversion=risk_aversion,
+        uncertainty_penalty=uncertainty_penalty,
+        turnover_penalty=turnover_penalty,
+        correlation_inflation=correlation_inflation,
+        min_cash=min_cash,
+        default_max_position_weight=default_max_position_weight,
+        horizon_merge_mode=horizon_merge_mode,
+        dynamic_feedback_enabled=dynamic_feedback_enabled,
+        solver=solver,
+        raw=normalized,
+        sha256=sha256_json(normalized),
+    )
+
+
+register_policy_compiler(DecisionLevel.STOCK_TARGET, compile_stock_target_policy)

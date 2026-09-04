@@ -5,6 +5,7 @@
 - 目标主线：状态感知的 `STOCK_TARGET`
 - 决策边界：[ADR-0001](../decisions/0001-portfolio-decision-ownership.md)
 - 演进决策：[ADR-0002](../decisions/0002-state-aware-stock-decision-control-plane.md)
+- 实施拆解：[实施工作大全与技术方案](implementation-plan.md)
 
 ## 1. 定位与原则
 

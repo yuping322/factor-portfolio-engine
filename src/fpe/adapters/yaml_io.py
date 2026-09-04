@@ -30,4 +30,3 @@ def resolved_from(base_file: Path, value: str) -> Path:
     if not path.is_absolute():
         path = base_file.parent / path
     return path.resolve()
-

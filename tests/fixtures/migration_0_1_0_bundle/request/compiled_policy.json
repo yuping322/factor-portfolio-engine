@@ -1,0 +1,31 @@
+{
+  "annualization": 252,
+  "covariance_shrinkage": 0.25,
+  "cvar_alpha": 0.95,
+  "decision_level": "STRATEGY_BUDGET",
+  "default_max_strategy_weight": 0.45,
+  "max_family_combinations": 10,
+  "max_total_allocation": 0.8,
+  "max_versions_per_family": 3,
+  "min_cash": 0.2,
+  "return_column": "net_return",
+  "risk_aversion": 1.0,
+  "role_max_allocations": {
+    "PROTECTION": 0.35,
+    "RETURN": 0.45
+  },
+  "role_min_allocations": {
+    "PROTECTION": 0.1
+  },
+  "scenario_id": "next_vwap_15bp_2pct",
+  "schema_version": "portfolio_policy/1.0",
+  "selection_epsilon": 1e-06,
+  "solver": {
+    "max_iterations": 1000,
+    "method": "SLSQP",
+    "tolerance": 1e-10
+  },
+  "tail_aversion": 0.0,
+  "uncertainty_penalty": 0.0,
+  "weight_change_penalty": 0.0
+}

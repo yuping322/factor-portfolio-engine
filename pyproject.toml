@@ -8,7 +8,10 @@ version = "0.1.0"
 description = "Auditable strategy-budget and factor portfolio decision engine"
 requires-python = ">=3.11"
 dependencies = [
+  "clarabel>=0.11.1",
+  "cvxpy>=1.9.2",
   "numpy>=1.24",
+  "osqp>=1.1.3",
   "pandas>=2.0",
   "pyarrow>=14",
   "pyyaml>=6",

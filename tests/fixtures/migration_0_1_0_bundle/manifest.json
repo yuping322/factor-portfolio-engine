@@ -1,0 +1,39 @@
+{
+  "artifacts": {
+    "adapters/formal_promotion_decision_candidate.yaml": "e9e858ac17493177cb393d0384ac8103f971738fb284cfcf924fce005a6138f4",
+    "adapters/short_alpha_profile.yaml": "5f78f257621463f338bcab7d3710d90110d6e99195e10032a2ea707381c33e6e",
+    "input/base_profile.yaml": "d9904d333ad8f9f895c0a46b7b84ca0d23d517ac2bfcda3d7674b43dd8bc1f91",
+    "input/policy.yaml": "171f7b15e5872f1cd6fcc448ee53f850c88ffa43650c35c39b0678228a96d52a",
+    "input/role_evidence.yaml": "9889b72de4f94005e41c537cbaf5d654c937decd078a256e16bcc0903fd2c191",
+    "input/short_alpha_run_bundle/manifest.json": "47364c1d6c53f0465f5eeb30b6f0d86d706675758beae2d85fb67c843f74269f",
+    "input/short_alpha_run_bundle/runtime_specs.json": "166e221ed134e7177c87b1bd9162238f9cf2a13f96dfa0b8c436519d924e127f",
+    "input/short_alpha_run_bundle/standalone_strategy_daily_pnl.parquet": "3725ba0f23847ef0e4c24e1911695af69f407c86cae026f76cf58bee7a0a1482",
+    "input/source_hashes.json": "e9800bbf336e374effa6ea1e8ac0f914de7586ac7bdaab49e01cc19b7bad6da9",
+    "output/optimizer_receipt.json": "7ffd91fd01f3804bef8b3185b0ef437f8f54cca004d58be5ceb4301584828329",
+    "output/portfolio_release.json": "c36ce65f8ca559538b61d322056dddcbda90c57e7f9d391a4db160bef04a3143",
+    "request/compiled_policy.json": "72f0fd8262a6e61e2729d9a96f2306bebe2431f1839b0b3e11bca06c3da41245",
+    "request/resolved_run_spec.yaml": "fed87dc0c7988a0165961b4b6471a726817ffbf2efc580d57879689744a35c2f",
+    "request/run_spec.yaml": "77e51f0f33bf877208d731e9a49c13f1a61b027d867d5397fcfc5dd2833a7e6f",
+    "solver/post_solve_audit.json": "77595072bac308546c9ba44b2d1d34123e8dd5fba239815543241debe8b69643",
+    "solver/solver_metadata.json": "0bf5746bb64410fba43f728d88307ea1bf0eac48b33e4f2ee325b64a276a9132"
+  },
+  "component_lock": [
+    {
+      "deterministic": true,
+      "plugin_id": "fpe.decision.strategy_budget",
+      "plugin_version": "1.0.0",
+      "runtime": {
+        "numpy": "2.4.6",
+        "pandas": "3.0.5",
+        "python": "3.11.15",
+        "scipy": "1.17.1"
+      },
+      "spi_version": "1.0"
+    }
+  ],
+  "decision_sha256": "6b5d60428580264879cb4d1256a61585cd270abdd3c22050958ca9c4cb87e73e",
+  "policy_sha256": "6ecd3d4a8de61caf9675fedc3b64ceaa66cd5d88209112382fb26db7bef9ee30",
+  "run_id": "demo_strategy_budget",
+  "schema_version": "fpe_run_manifest/1.0",
+  "status": "OPTIMAL"
+}

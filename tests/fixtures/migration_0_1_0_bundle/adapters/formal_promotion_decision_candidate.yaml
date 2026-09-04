@@ -1,0 +1,20 @@
+schema_version: formal_promotion_decisions_candidate/1.0
+status: REQUIRES_HUMAN_APPROVAL
+broker_live_eligible: false
+run_id: demo_strategy_budget
+portfolio_release_id: pr-6b5d60428580264879cb
+profile_schema_version: admission_config/1.1
+max_total_active_allocation: 0.8
+decisions:
+  alpha_a:
+    state: ACTIVE
+    allocation: 0.45
+    reason: SELECTED
+  alpha_a_v2:
+    state: SHADOW
+    allocation: 0.0
+    reason: FAMILY_NOT_SELECTED
+  hedge_b:
+    state: ACTIVE
+    allocation: 0.35
+    reason: SELECTED

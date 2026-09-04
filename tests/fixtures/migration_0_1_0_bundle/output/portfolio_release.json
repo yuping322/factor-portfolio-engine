@@ -1,0 +1,92 @@
+{
+  "allocations": [
+    {
+      "allocation": 0.45,
+      "family_id": "family_a",
+      "qualified_functions": [
+        "RETURN"
+      ],
+      "reason": "SELECTED",
+      "selected": true,
+      "strategy_id": "alpha_a",
+      "version": "v1"
+    },
+    {
+      "allocation": 0.0,
+      "family_id": "family_a",
+      "qualified_functions": [
+        "RETURN"
+      ],
+      "reason": "FAMILY_NOT_SELECTED",
+      "selected": false,
+      "strategy_id": "alpha_a_v2",
+      "version": "v2"
+    },
+    {
+      "allocation": 0.35,
+      "family_id": "family_b",
+      "qualified_functions": [
+        "PROTECTION",
+        "DIVERSIFICATION"
+      ],
+      "reason": "SELECTED",
+      "selected": true,
+      "strategy_id": "hedge_b",
+      "version": "v1"
+    }
+  ],
+  "audit": {
+    "family_positive_counts": {
+      "family_a": 1,
+      "family_b": 1
+    },
+    "hard_constraint_violations": [],
+    "min_cash": 0.19999999999999996,
+    "role_allocations": {
+      "PROTECTION": 0.35,
+      "RETURN": 0.45
+    },
+    "role_max_allocations": {
+      "PROTECTION": 0.35,
+      "RETURN": 0.45
+    },
+    "role_min_allocations": {
+      "PROTECTION": 0.1
+    },
+    "schema_version": "post_solve_audit/1.0",
+    "status": "PASS",
+    "total_allocation": 0.8
+  },
+  "cash_weight": 0.19999999999999996,
+  "created_at": "2026-09-03T18:00:00+08:00",
+  "decision_level": "STRATEGY_BUDGET",
+  "decision_sha256": "6b5d60428580264879cb4d1256a61585cd270abdd3c22050958ca9c4cb87e73e",
+  "diagnostics": [],
+  "expected_annual_return": 0.15658194131997033,
+  "expected_daily_return": 0.0006213569099998823,
+  "objective_value": -0.0006213317558781871,
+  "optimizer_receipt_sha256": "909cdb14f60036480f92e8730b46e14e0b95cc5962d1735969e6ec98af888db2",
+  "policy_sha256": "6ecd3d4a8de61caf9675fedc3b64ceaa66cd5d88209112382fb26db7bef9ee30",
+  "portfolio_release_id": "pr-6b5d60428580264879cb",
+  "predicted_annual_volatility": 0.003560572613291576,
+  "predicted_daily_cvar": -9.870727278530087e-05,
+  "run_id": "demo_strategy_budget",
+  "scenario_id": "next_vwap_15bp_2pct",
+  "schema_version": "portfolio_release/1.0",
+  "solver_metadata": {
+    "family_combination_count": 2,
+    "function_evaluations": 552,
+    "iterations": 12,
+    "message": "Optimization terminated successfully",
+    "method": "SLSQP",
+    "selected_combination": [
+      "alpha_a",
+      "hedge_b"
+    ],
+    "success": true,
+    "successful_combination_count": 2
+  },
+  "status": "OPTIMAL",
+  "trained_through": "2026-08-25",
+  "valid_from": "2026-09-04"
+}

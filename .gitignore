@@ -10,4 +10,5 @@ dist/
 *.egg-info/
 runs/
 examples/demo/
+examples/demo_stock_target/
 .staging-*/

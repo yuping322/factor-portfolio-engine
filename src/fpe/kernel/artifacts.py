@@ -22,7 +22,9 @@ class RunWriter:
     def write_json(self, relative: str, value: Any) -> Path:
         path = self.staging / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        path.write_text(
+            json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
         return path
 
     def copy_file(self, source: Path, relative: str) -> Path:
