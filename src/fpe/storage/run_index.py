@@ -54,17 +54,19 @@ class RunIndexRecord:
 
 
 class RunIndex:
-    """Local SQLite reference implementation of implementation-plan.md
-    W-O-4's run index. The schema and the approval state machine it
-    enforces are the actual deliverable — a production deployment points
-    the same three methods (record_run/record_release/approve_release) at
-    PostgreSQL with the write grant on the "APPROVED" transition held only
-    by the governance service's role, never FPE's. Here, that same
-    restriction is enforced at the API level: record_release() can only
-    ever write PENDING, and approve_release() is the sole path to
-    APPROVED — this file has no function that lets a Release write itself
-    into APPROVED (implementation-plan.md's technical rendering of
-    ADR-0001 section 6: "the optimizer never approves its own output").
+    """The run/release index (implementation-plan.md W-O-4): a local SQLite
+    file, its path given by config. The schema and the approval state
+    machine it enforces are the actual deliverable, not the choice of
+    database — record_release() can only ever write PENDING, and
+    approve_release() is the sole path to APPROVED. This file has no
+    function that lets a Release write itself into APPROVED
+    (implementation-plan.md's technical rendering of ADR-0001 section 6:
+    "the optimizer never approves its own output"). That guarantee holds
+    regardless of what sits behind these three methods; pointing them at
+    PostgreSQL later (for concurrent multi-writer access, or to add a
+    database-role grant on top of the API-level restriction as defense in
+    depth) is a config change, not a redesign — do it when there is a
+    real deployment that needs it, not speculatively.
     """
 
     def __init__(self, path: Path | str) -> None:

@@ -1103,22 +1103,30 @@ migration -> 对 0.1.0 fixture Bundle 执行 replay
 
 `uv.lock` 已存在。补充：`component_lock` 记录 Python、numpy、pandas、scipy、cvxpy 及各求解器的精确版本（当前 `facade.py` 已记录前四项，需扩展）；Worker 镜像固定 BLAS 线程数环境变量；组件锁不一致时 replay 给出明确警告而非静默继续。
 
-### W-O-3 RunStore 协议化与对象存储
+### W-O-3 发布规范与产物落地位置（已决策：不做协议化）
 
-把 `LocalRunStore` 抽象为协议：
+**决策（覆盖本节原方案）**：不把 `LocalRunStore` 抽象成 `RunStore` Protocol。原因是这个 Protocol
+此前只有一个实现（本地文件系统），却包了一层"可插拔后端"的壳子——那不是抽象，是没有对象换的
+超前依赖。业务规范（Run Bundle 里有什么、`manifest.json` 是唯一提交标记）和产物落在哪里（本地哪个
+目录）是两件事，之前被耦合进同一个模块，现在拆开：
 
-```python
-class RunStore(Protocol):
-    def start(self, run_id: str) -> RunWriter: ...
-    def open(self, run_id: str) -> RunReader: ...
-    def exists(self, run_id: str) -> bool: ...
-```
+- **规范（不变，属于业务契约）**：`kernel/artifacts.py` 的 `LocalRunStore`/`RunWriter` 是唯一实现——
+  写入 staging 目录，最后 `os.replace()` 原子改名为最终目录；`manifest.json` 存在与否是 Bundle
+  完整性的唯一判据。
+- **落地位置（是配置，不是代码）**：产物根目录来自 RunSpec 的 `publish_root`，换目录 = 改配置,
+  不需要改代码或新增协议层。
 
-对象存储实现的**原子性**是关键难点：本地实现依赖 `os.replace` 的原子重命名，S3 没有目录重命名。方案是"先写全部对象到 `runs/<run_id>/`，最后写 `manifest.json` 作为提交标记"——`manifest.json` 存在即表示 Bundle 完整。读取端先读 manifest，manifest 不存在即视为未完成运行。配合对象存储的版本化与对象锁实现不可变性。
+真正的对象存储（S3/MinIO）如果未来需要，问题不是"抽象一个 Protocol"，而是对象存储没有原子的
+"整个前缀改名"操作，需要一个**不同的**提交策略（先写全部对象，最后写 `manifest.json` 作为提交
+标记）——这与本地的 `os.replace()` 策略互不兼容，硬套同一个 Protocol 只会两头不像。因此：只有当
+真的要接一个可测试的 S3/MinIO 时，才实现这个不同的策略，并且要对着真实对象存储验证，不再写"本地
+文件系统假装对象存储"的参考实现。
 
-### W-O-4 PostgreSQL 运行索引
+### W-O-4 运行索引与审批状态（本地 SQLite，配置驱动）
 
-只存索引与审批状态，**产物本身在对象存储**（目标文档 §10）。
+只存索引与审批状态，产物本身在文件系统（`publish_root`，见上）。**决策**：默认用本地 SQLite 文件
+（路径由配置给出），不是"PostgreSQL 的临时替代品"——SQLite 本身就是目标实现，直到并发写入量或
+多机部署逼迫换库为止，那时候换的是连接串，不是重新设计。
 
 ```sql
 runs(run_id PK, decision_level, status, decision_sha256, policy_sha256,
@@ -1128,7 +1136,11 @@ releases(portfolio_release_id PK, run_id FK, valid_until, approval_state,
 execution_bundles(bundle_id PK, portfolio_release_id FK, bundle_uri, created_at)
 ```
 
-审批状态机：`PENDING → APPROVED / REJECTED → SUPERSEDED`。FPE 只能写入 `PENDING`，`APPROVED` 只能由治理流程写入（数据库权限层面隔离，不只是应用层约定）——这是 ADR-0001 §6"优化器不能批准自己的输出"的技术落实。
+审批状态机：`PENDING → APPROVED / REJECTED → SUPERSEDED`。FPE 只能写入 `PENDING`，`APPROVED` 只能
+由 `approve_release()` 写入——这是 API 级别的隔离，代码里根本没有"Release 自己写自己 APPROVED"的
+路径，这是 ADR-0001 §6"优化器不能批准自己的输出"的技术落实。数据库权限层面的隔离（不同角色）是
+锦上添花的纵深防御，不是这条规则成立的前提；换成 PostgreSQL 只是为它加一层，不会改变现在已经成立
+的保证。
 
 ### W-O-5 / W-O-6 Worker 与调度
 
@@ -1204,7 +1216,9 @@ W-X-6 ────────────────────────�
 3. **不确定性惩罚形式**。QP 方差形式（快）vs SOC 标准差形式（更贴近稳健优化）。建议先 QP，SOCP 作为对照实验。
 4. **冲击成本幂次**。`p=1`（二次）vs `p=0.5`（3/2 次幂律）。建议先二次，待 W-P4-6 有实测滑点后再校准。
 5. **`STRATEGY_BUDGET` 的长期去留**。ADR-0002 已定位为治理/基准/降级/兼容。需明确它是否继续接受新特性投入，还是冻结在当前能力。建议冻结功能，只做适配性维护。
-6. **对象存储与数据库的引入时机**。批次 6 是自然位置，但如果 Paper 阶段运行频率低，可以推迟，继续用文件 RunStore。建议按运行量决定而非按阶段。
+6. ~~对象存储与数据库的引入时机~~ **已决策**（见 W-O-3/W-O-4）：不引入对象存储 Protocol；发布规范
+   与落地位置解耦，落地位置固定为本地可配置目录；运行索引固定为本地可配置 SQLite。真正的 S3/Postgres
+   只有在有真实环境可对照测试时才实现，且到时候是新增一条路径，不是重构现有路径。
 7. **归因反事实计算的默认开关**。开启会带来数倍求解开销。建议默认关闭，仅在人工复核时按需开启。
 8. **审批流的技术载体**。W-O-4 假设用数据库权限隔离实现"FPE 不能自批"。若治理系统在 SAA 侧，需要明确接口而非在 FPE 内建审批。建议接口化，FPE 只写 `PENDING`。
 
@@ -1217,7 +1231,7 @@ W-X-6 ────────────────────────�
 | `kernel/contracts.py` | W-P0-1 | 拆包，专有类型下沉到 Pack |
 | `kernel/policy.py` | W-P0-4 | 保留为 `STRATEGY_BUDGET` 编译器，公共段上移 |
 | `kernel/registry.py` | W-P0-3 | 增加 `decision_level` 维度，改模块级单例 |
-| `kernel/artifacts.py` | W-X-5, W-O-3 | 保留原子发布机制，抽象为 `RunStore` 协议 |
+| `kernel/artifacts.py` | W-X-5, W-O-3 | 保留原子发布机制作为唯一实现；不引入协议抽象，落地位置由配置指定 |
 | `kernel/hashing.py` | W-X-6 | 增加量化与规范化序列化 |
 | `kernel/errors.py` | W-X-2 | 异常保留，但 `BLOCK` 类失败改为诊断驱动 |
 | `application/facade.py` | W-P0-6 | 拆分为 orchestrator/run_spec/replay/compare |
@@ -1239,23 +1253,45 @@ W-X-6 ────────────────────────�
 | 3 | W-X-3、W-X-4、W-X-5（部分）、W-X-7 | 完成 | 降级阶梯执行器、独立审计器、数据质量审计、`audit/` 三件产物 |
 | 4 | W-P1-1..7、W-P2-1..5 | 完成 | `StrategyRelease`/`AlphaSnapshot` 契约与参考 Provider；六项市场指标；适用性模型 |
 | 5 | W-P3-1..14、W-X-8 | 完成 | `STOCK_TARGET` 端到端可跑（CVXPY/OSQP，long-only MVP）；独立审计器；归因；基线对比 |
-| 6 | W-P4-1..6、W-O-2..7 | 完成（工程项为本地参考实现） | 四层对账、幂等键、滑点；对象存储/运行索引为本地参考，非真实 S3/Postgres 部署 |
+| 6 | W-P4-1..6、W-O-2..7 | 完成 | 四层对账、幂等键、滑点；发布规范与落地位置解耦（见 W-O-3/W-O-4），落地位置固定为本地可配置目录/SQLite，本地可完整闭环运行，不依赖 Docker/S3/Postgres |
 | 7 | W-P5-1..5 | 完成 | 监控信号为独立可测函数；`dynamic_feedback_enabled` 开关经集成测试证明真实生效 |
 | 8 | W-P6-1..3 | 按设计**未激活** | 证据门禁通过测试验证；三个 P6 能力注册但因无真实 Paper 证据而拒绝运行，符合 ADR-0002 §6 |
 
-**本轮未做、需要真实基础设施或真实数据才能继续的部分**（不是遗漏，是本沙箱环境的真实边界）：
+**本轮未做、需要真实基础设施或真实数据才能继续的部分**（不是遗漏，是本沙箱环境的真实边界；已
+按批次 9 的决策把"对象存储/PostgreSQL/Docker"从"必须依赖"降级为"按需才做的可选项"，见下）：
 
-- 真实 S3/MinIO 部署与真实凭据下的端到端验证（`storage/object_store.py` 的 `LocalFilesystemBackend`
-  是唯一被测试覆盖的 backend）；
-- 真实 PostgreSQL 部署（`storage/run_index.py` 的 schema 与状态机在 SQLite 上验证，未对照 Postgres）；
-- Docker 镜像的实际构建与在容器运行时中的验证（`Dockerfile` 未在本会话中 `docker build`）；
-- 任何真实市场数据源、真实 Paper/生产执行历史、真实 broker 连接——`market_context_v1` 的六个指标、
+- 真实市场数据源、真实 Paper/生产执行历史、真实 broker 连接——`market_context_v1` 的六个指标、
   `execution/` 的四层对账与滑点计算、P5 的监控信号，全部是在合成/单元测试数据上验证正确的纯函数，
   尚未接入真实数据流；
-- P6（多周期/成交概率/盘中重规划）按设计保持未激活，直到有真实 Paper 证据满足 `EvidenceRecord` 门禁。
+- P6（多周期/成交概率/盘中重规划）按设计保持未激活，直到有真实 Paper 证据满足 `EvidenceRecord` 门禁；
+- 若未来运行量/多机部署确实需要 S3/Postgres/Docker，到时候按 W-O-3/W-O-4 的决策新增一条路径去对着
+  真实环境实现和验证——这不再是"当前实现的缺口"，而是一个尚未出现、也不一定会出现的未来需求。
 
 **建议的下一步**（如果继续投入）：
 1. 用真实 SAA 集成产出的历史数据替换 `scripts/create_stock_target_demo_inputs.py` 的合成数据，验证
    `STOCK_TARGET` 在真实规模股票池（数百至数千标的）下的求解时间与数值稳定性；
-2. 为 `storage/object_store.py` 增加一个真实 S3/MinIO backend 实现并对照运行；
-3. 开始 Shadow/Paper 运行，为 P5 的监控信号积累真实输入，为未来评估 P6 门禁积累证据。
+2. 构造大规模、覆盖各种边界/异常情形的合成数据集，在本地跑通并验证问题能被发现（批次 9 起步）；
+3. 开始 Shadow/Paper 运行（先用模拟数据验证证据门禁逻辑本身是对的），为 P5 的监控信号积累输入，
+   为未来评估 P6 门禁积累证据。
+
+## 16. 批次 9：本地闭环收敛与规模化验证（进行中）
+
+**背景**：批次 1–8 交付后复盘发现两个问题——(a) `storage/object_store.py` 是一个从未被
+`orchestrator`/`engine` 使用、只有自己测试覆盖自己的"可插拔对象存储 Protocol"，实际上是给一个从未
+存在过的 S3 环境写的投机代码，且与 `kernel/artifacts.py` 的真实发布路径重复；(b) 工程组件（存储/
+索引/容器）与业务规范（发布契约、审批状态机）被混在同一批"W-O"工作项里描述，容易让人误以为业务
+规则依赖这些外部基础设施才能成立，实际上业务规则本身与后端选择无关。
+
+**处置**：
+- 删除 `storage/object_store.py` 与其测试，`kernel/artifacts.py` 的 `LocalRunStore` 成为唯一、
+  已被使用的发布实现；产物落地目录改为纯配置（`publish_root`）。
+- `storage/run_index.py` 重新定位为"本地 SQLite 配置项"，不再宣称目标是 PostgreSQL；审批状态机
+  （`record_release` 只能写 PENDING、`approve_release` 是唯一到 APPROVED 的路径）本身就是与后端
+  无关的业务规则，这条规则现在就成立，不依赖未来换库。
+- Docker 保持现状（`Dockerfile` 仍在，未删除），但不作为"能否本地跑通"的前提——README 的本地
+  quick-start 从未依赖 Docker，此次复核确认成立。
+- 对代码库其余部分做了一次专项扫描（`monitoring/`、`scheduling/`），确认没有第二处"只有一个真实
+  实现却包了一层可插拔协议"的模式；`providers/` 的 `InputProvider` 注册表不算同类问题，因为它对应
+  的是六种真实不同的数据形状（StrategyRelease/AlphaSnapshot/PortfolioState/RiskModel/CostModel/
+  TradingRestrictions），是目标架构明确要求的 Kernel/Pack/Provider 分层（P0），不是给不存在的后端
+  留的空协议。

@@ -1,20 +1,28 @@
-"""Storage backends for Run Bundles beyond the local filesystem
-(implementation-plan.md W-O-3/W-O-4).
+"""Run Bundle publish target and run index (implementation-plan.md W-O-3/W-O-4).
 
-kernel/artifacts.py's LocalRunStore remains the default for local
-development: it can rely on os.replace() for atomic staging-directory-to-
-final-directory publication because a POSIX filesystem supports atomic
-directory rename. Object stores (S3, MinIO) do not — there is no atomic
-"rename a prefix" operation. object_store.py implements the alternative
-strategy this project's target architecture calls for instead: write every
-object directly to its final key, and write manifest.json *last* as the
-commit marker. A reader that finds objects under a run_id prefix but no
-manifest.json must treat that run as incomplete, not partially valid.
+Two separate things live here, deliberately kept apart:
 
-The reference ObjectStoreBackend (LocalFilesystemBackend) is a real, tested
-implementation of that Protocol backed by the local filesystem — useful on
-its own, and a template for a real S3/MinIO backend implementing the same
-three methods. This repository has no live object-store credentials to
-integrate against, so no S3 client is included or claimed to have been
-exercised against real infrastructure.
+1. The publish *spec* — what a Run Bundle contains, and the rule that
+   ``manifest.json`` is the sole commit marker (kernel/artifacts.py's
+   ``LocalRunStore``/``RunWriter``, using ``os.replace()`` for atomic
+   staging-directory-to-final-directory publication). This is business
+   logic: it does not change based on where the bytes end up.
+2. *Where* the bytes end up — currently always a local, configured root
+   folder (``publish_root`` in the RunSpec). There is no swappable
+   backend Protocol here, on purpose: a Protocol whose only real,
+   tested implementation is "the local filesystem" is not an
+   abstraction, it is a speculative dependency. A real object-store
+   backend (S3/MinIO — which has no atomic "rename a prefix", so it
+   would need its own manifest-last commit strategy, not this one) gets
+   built when there is a real bucket to build and test it against, not
+   before. Until then, "where a run publishes" is a one-line config
+   change (the root path), never a code change.
+
+``run_index.py`` is the same split applied to run/release bookkeeping:
+the approval state machine (``record_release()`` can only ever insert
+``PENDING``; ``approve_release()`` is the only path to ``APPROVED`` — the
+technical rendering of ADR-0001 section 6, "the optimizer never approves
+its own output") is enforced at the API surface and does not depend on
+which database sits behind it. SQLite today; a different DSN later is a
+config change to the same three methods, not a redesign.
 """
