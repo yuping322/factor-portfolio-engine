@@ -6,18 +6,12 @@ from typing import Any, Mapping
 
 import cvxpy as cp
 import numpy as np
+from quant_core.risk.covariance import project_psd
 
 from fpe.kernel.errors import SolverFailure
 from fpe.kernel.policy import StockTargetPolicy
 
 _SOLVER_MAP = {"OSQP": cp.OSQP, "CLARABEL": cp.CLARABEL}
-
-
-def _nearest_psd(matrix: np.ndarray) -> np.ndarray:
-    symmetric = (matrix + matrix.T) / 2.0
-    values, vectors = np.linalg.eigh(symmetric)
-    clipped = np.clip(values, 1e-12, None)
-    return (vectors * clipped) @ vectors.T
 
 
 @dataclass(frozen=True)
@@ -68,7 +62,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     if n == 0:
         raise SolverFailure("stock target problem has no symbols in its universe")
 
-    factor_covariance = _nearest_psd(np.asarray(data.factor_covariance, dtype=float))
+    factor_covariance = project_psd(np.asarray(data.factor_covariance, dtype=float))
 
     x = cp.Variable(n, nonneg=True)
     u_plus = cp.Variable(n, nonneg=True)

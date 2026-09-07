@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Mapping
 
 import numpy as np
+from quant_core.risk.covariance import project_psd
 from scipy.optimize import minimize
 
 from fpe.kernel.contracts import (
@@ -42,13 +43,6 @@ class _CandidateResult:
     daily_cvar: float
 
 
-def _nearest_psd(matrix: np.ndarray) -> np.ndarray:
-    symmetric = (matrix + matrix.T) / 2.0
-    values, vectors = np.linalg.eigh(symmetric)
-    clipped = np.clip(values, 1e-12, None)
-    return (vectors * clipped) @ vectors.T
-
-
 def _risk_inputs(returns: np.ndarray, policy: StrategyBudgetPolicy) -> tuple[np.ndarray, np.ndarray]:
     n_obs = returns.shape[0]
     if n_obs < 5:
@@ -60,7 +54,7 @@ def _risk_inputs(returns: np.ndarray, policy: StrategyBudgetPolicy) -> tuple[np.
     covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
     diagonal = np.diag(np.diag(covariance))
     covariance = (1.0 - policy.covariance_shrinkage) * covariance + policy.covariance_shrinkage * diagonal
-    return robust_mean, _nearest_psd(covariance)
+    return robust_mean, project_psd(covariance)
 
 
 def _family_combinations(
