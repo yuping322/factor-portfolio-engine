@@ -20,6 +20,18 @@ jobs:
           version: "latest"
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
+      # quant-core is a private repo (yuping322/quant-core), pinned by commit
+      # SHA in pyproject.toml as a git+https dependency. The default
+      # GITHUB_TOKEN this workflow gets is scoped to this repo only, so
+      # `uv sync`'s underlying `git clone` of quant-core fails with
+      # "could not read Username for 'https://github.com'" unless a PAT/App
+      # token with read access to quant-core is provided here. Add one as
+      # the QUANT_CORE_CHECKOUT_TOKEN repo secret; without it this step is
+      # skipped and the next one fails with that same clone error.
+      - name: Configure quant-core private-repo credentials
+        if: ${{ secrets.QUANT_CORE_CHECKOUT_TOKEN != '' }}
+        run: |
+          git config --global url."https://x-access-token:${{ secrets.QUANT_CORE_CHECKOUT_TOKEN }}@github.com/yuping322/quant-core".insteadOf "https://github.com/yuping322/quant-core"
       - name: Sync dependencies
         run: uv sync --extra dev --python ${{ matrix.python-version }}
       - name: Lint
