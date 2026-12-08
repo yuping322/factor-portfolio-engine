@@ -73,6 +73,16 @@ def _load_role_evidence(path: Path, known_at_cutoff: datetime) -> dict[str, Role
             raise ContractError(f"invalid logic_status for {sid}: {logic_status}")
         if empirical_status not in {"PASS", "FAIL", "NOT_TESTED"}:
             raise ContractError(f"invalid empirical_status for {sid}: {empirical_status}")
+        raw_style_groups = item.get("style_groups")
+        if raw_style_groups is None:
+            style_groups: tuple[str, ...] = ()
+        elif isinstance(raw_style_groups, list):
+            parsed_groups = tuple(str(value).strip() for value in raw_style_groups)
+            if any(not group for group in parsed_groups):
+                raise ContractError(f"style_groups contains empty label for {sid}")
+            style_groups = parsed_groups
+        else:
+            raise ContractError(f"style_groups must be a list for {sid}")
         result[sid] = RoleEvidence(
             strategy_id=sid,
             eligibility_state=str(item.get("eligibility_state", "INELIGIBLE")),
@@ -85,6 +95,7 @@ def _load_role_evidence(path: Path, known_at_cutoff: datetime) -> dict[str, Role
             empirical_status=empirical_status,
             base_strategy_id=(str(item["base_strategy_id"]) if item.get("base_strategy_id") else None),
             limits={str(k): float(v) for k, v in dict(item.get("limits") or {}).items()},
+            style_groups=style_groups,
         )
     return result
 

@@ -264,6 +264,9 @@ class StrategyBudgetPolicy:
     default_max_strategy_weight: float
     role_min_allocations: Mapping[str, float] = field(default_factory=dict)
     role_max_allocations: Mapping[str, float] = field(default_factory=dict)
+    style_group_max_allocations: Mapping[str, float] = field(default_factory=dict)
+    regime_scaling_enabled: bool = False
+    dynamic_feedback_enabled: bool = False
     max_family_combinations: int = 256
     max_versions_per_family: int = 4
     selection_epsilon: float = 1e-6
@@ -298,6 +301,27 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     invalid_roles = sorted((set(role_floors) | set(role_caps)) - allowed_roles)
     if invalid_roles:
         raise PolicyError(f"unsupported economic functions in role constraints: {invalid_roles}")
+    raw_style_caps = constraints.get("style_group_max_allocations") or {}
+    if not isinstance(raw_style_caps, Mapping):
+        raise PolicyError("style_group_max_allocations must be a mapping")
+    style_group_caps: dict[str, float] = {}
+    for raw_key, raw_val in raw_style_caps.items():
+        key = str(raw_key).strip()
+        if not key:
+            raise PolicyError("style_group_max_allocations keys must be non-empty strings")
+        if key in style_group_caps:
+            raise PolicyError(f"duplicate style_group_max_allocations key: {key!r}")
+        if isinstance(raw_val, bool) or raw_val is None:
+            raise PolicyError(f"style_group_max_allocations[{key!r}] must be a number in [0, 1]")
+        try:
+            cap_val = float(raw_val)
+        except (TypeError, ValueError) as exc:
+            raise PolicyError(f"style_group_max_allocations[{key!r}] must be a number in [0, 1]") from exc
+        if not (0.0 <= cap_val <= 1.0):
+            raise PolicyError("style_group_max_allocations values must be in [0, 1]")
+        style_group_caps[key] = cap_val
+    regime_scaling_enabled = bool(raw.get("regime_scaling_enabled", False))
+    dynamic_feedback_enabled = bool(raw.get("dynamic_feedback_enabled", False))
     values = {
         "annualization": int(raw.get("annualization", 252)),
         "risk_aversion": float(objective.get("risk_aversion", 4.0)),
@@ -338,6 +362,8 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     raw_vol_budget = constraints.get("max_strategy_annual_vol_budget")
     max_vol_budget: float | None = None
     if raw_vol_budget is not None:
+        if isinstance(raw_vol_budget, bool):
+            raise PolicyError("max_strategy_annual_vol_budget must be a number in (0, 1]")
         max_vol_budget = float(raw_vol_budget)
         if not (0.0 < max_vol_budget <= 1.0):
             raise PolicyError("max_strategy_annual_vol_budget must be in (0, 1]")
@@ -345,6 +371,8 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     raw_rc_cap = constraints.get("max_strategy_risk_contribution")
     max_rc_cap: float | None = None
     if raw_rc_cap is not None:
+        if isinstance(raw_rc_cap, bool):
+            raise PolicyError("max_strategy_risk_contribution must be a number in (0, 1]")
         max_rc_cap = float(raw_rc_cap)
         if not (0.0 < max_rc_cap <= 1.0):
             raise PolicyError("max_strategy_risk_contribution must be in (0, 1]")
@@ -363,6 +391,13 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
             "tolerance": float(solver_raw.get("tolerance", 1e-10)),
         },
     }
+    # Preserve 0.1.0 policy_sha256 when Scheme A or risk-cap extensions are left at their defaults.
+    if style_group_caps:
+        normalized["style_group_max_allocations"] = style_group_caps
+    if regime_scaling_enabled:
+        normalized["regime_scaling_enabled"] = True
+    if dynamic_feedback_enabled:
+        normalized["dynamic_feedback_enabled"] = True
     if max_vol_budget is not None:
         normalized["max_strategy_annual_vol_budget"] = max_vol_budget
     if max_rc_cap is not None:
@@ -386,6 +421,9 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         default_max_strategy_weight=values["default_max_strategy_weight"],
         role_min_allocations=role_floors,
         role_max_allocations=role_caps,
+        style_group_max_allocations=style_group_caps,
+        regime_scaling_enabled=regime_scaling_enabled,
+        dynamic_feedback_enabled=dynamic_feedback_enabled,
         max_family_combinations=values["max_family_combinations"],
         max_versions_per_family=values["max_versions_per_family"],
         selection_epsilon=values["selection_epsilon"],

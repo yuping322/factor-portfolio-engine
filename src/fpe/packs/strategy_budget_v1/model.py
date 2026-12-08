@@ -16,13 +16,15 @@ from fpe.kernel.contracts import (
     RunContext,
     RunStatus,
     Severity,
+    StrategyRuntimeContext,
     ValidationResult,
 )
 from fpe.kernel.decision_spi import DecisionInputs
-from fpe.kernel.diagnostics import DiagnosticCode, make_diagnostic
-from fpe.kernel.errors import AuditFailure, ModelBlocked, SolverFailure
+from fpe.kernel.diagnostics import DiagnosticCode, DiagnosticSeverityOverrides, make_diagnostic
+from fpe.kernel.errors import AuditFailure, DataBlocked, ModelBlocked, SolverFailure
 from fpe.kernel.hashing import quantize_float
 from fpe.kernel.policy import CompiledPolicy, FallbackStage, StrategyBudgetPolicy
+from fpe.monitoring.degradation import apply_bounded_degradation
 from fpe.packs.strategy_budget_v1.types import (
     AllocationRow,
     ShortAlphaStrategyInputs,
@@ -61,8 +63,15 @@ def _family_combinations(
     dataset: StrategyDataset,
     robust_mean: np.ndarray,
     policy: StrategyBudgetPolicy,
+    *,
+    effective_caps: Mapping[str, float] | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     score = {sid: float(robust_mean[index]) for index, sid in enumerate(dataset.strategy_ids)}
+    cap_source = (
+        effective_caps
+        if effective_caps is not None
+        else {sid: dataset.metadata[sid].max_weight for sid in dataset.strategy_ids}
+    )
     ungrouped: list[str] = []
     groups: dict[str, list[str]] = {}
     for sid in dataset.strategy_ids:
@@ -73,7 +82,14 @@ def _family_combinations(
             ungrouped.append(sid)
     choices: list[tuple[str, ...]] = []
     for family in sorted(groups):
-        members = sorted(groups[family], key=lambda sid: (-score[sid], sid))
+        members = sorted(
+            groups[family],
+            key=lambda sid: (
+                0 if cap_source[sid] >= policy.selection_epsilon else 1,
+                -score[sid],
+                sid,
+            ),
+        )
         members = members[: policy.max_versions_per_family]
         choices.append(tuple(members))
     count = math.prod(len(item) for item in choices) if choices else 1
@@ -91,6 +107,116 @@ def _empirical_cvar(portfolio_returns: np.ndarray, alpha: float) -> float:
     threshold = float(np.quantile(losses, alpha))
     tail = losses[losses >= threshold - 1e-15]
     return float(tail.mean()) if len(tail) else threshold
+
+
+def _extract_runtime_context(inputs: DecisionInputs) -> StrategyRuntimeContext | None:
+    explicit = inputs.optional("strategy_runtime_context", StrategyRuntimeContext)
+    if explicit is not None:
+        return explicit
+    for value in inputs.values.values():
+        if isinstance(value, StrategyRuntimeContext):
+            return value
+    return None
+
+
+def _resolve_effective_caps(
+    dataset: StrategyDataset,
+    policy: StrategyBudgetPolicy,
+    runtime_context: StrategyRuntimeContext | None,
+    *,
+    component_id: str,
+    overrides: DiagnosticSeverityOverrides | None = None,
+) -> tuple[dict[str, float], dict[str, str], tuple[Diagnostic, ...]]:
+    """Compute per-strategy effective weight caps after applying optional
+    regime-applicability and realized-degradation scaling (Scheme A).
+
+    Both signals are strictly one-directional (can only reduce or zero out a
+    strategy's cap, never raise it above its approved max_weight). When either
+    switch is enabled, a missing runtime context or a missing strategy entry
+    fails closed with DataBlocked.
+    """
+    needs_context = policy.regime_scaling_enabled or policy.dynamic_feedback_enabled
+    if not needs_context:
+        return (
+            {sid: dataset.metadata[sid].max_weight for sid in dataset.strategy_ids},
+            {},
+            (),
+        )
+    if runtime_context is None:
+        raise DataBlocked(
+            "regime_scaling_enabled or dynamic_feedback_enabled requires a strategy_runtime_context input"
+        )
+
+    effective_caps: dict[str, float] = {}
+    zero_reasons: dict[str, str] = {}
+    diagnostics: list[Diagnostic] = []
+    for sid in dataset.strategy_ids:
+        entry = runtime_context.strategies.get(sid)
+        if entry is None:
+            raise DataBlocked(f"strategy_runtime_context is missing strategy_id: {sid}")
+        base_cap = dataset.metadata[sid].max_weight
+        regime_mult = entry.regime_multiplier if policy.regime_scaling_enabled else 1.0
+        degradation = (
+            apply_bounded_degradation(0.0, entry.degradation_score)
+            if policy.dynamic_feedback_enabled
+            else 0.0
+        )
+        effective_cap = base_cap * regime_mult * (1.0 - degradation)
+        effective_caps[sid] = effective_cap
+
+        if effective_cap < policy.selection_epsilon:
+            if policy.dynamic_feedback_enabled and degradation >= 1.0 - 1e-12:
+                zero_reasons[sid] = "DEGRADATION_KILLED"
+                diagnostics.append(
+                    make_diagnostic(
+                        DiagnosticCode.STRATEGY_KILLED,
+                        component_id=component_id,
+                        message=f"{sid}: effective cap zeroed by realized degradation ({degradation:.4f})",
+                        evidence_refs=entry.reason_codes,
+                        overrides=overrides,
+                    )
+                )
+            elif policy.regime_scaling_enabled and regime_mult <= 1e-12:
+                zero_reasons[sid] = "REGIME_DISABLED"
+                diagnostics.append(
+                    make_diagnostic(
+                        DiagnosticCode.APPLICABILITY_ZERO,
+                        component_id=component_id,
+                        message=f"{sid}: effective cap zeroed by market regime multiplier ({regime_mult:.4f})",
+                        evidence_refs=entry.reason_codes,
+                        overrides=overrides,
+                    )
+                )
+            else:
+                zero_reasons[sid] = "APPLICABILITY_ZERO"
+                diagnostics.append(
+                    make_diagnostic(
+                        DiagnosticCode.APPLICABILITY_ZERO,
+                        component_id=component_id,
+                        message=f"{sid}: effective cap reduced below selection_epsilon ({effective_cap:.6f})",
+                        evidence_refs=entry.reason_codes,
+                        overrides=overrides,
+                    )
+                )
+        elif effective_cap < base_cap - 1e-12:
+            code = (
+                DiagnosticCode.STRATEGY_DEGRADED
+                if (policy.dynamic_feedback_enabled and degradation > 0.0)
+                else DiagnosticCode.APPLICABILITY_REDUCED
+            )
+            diagnostics.append(
+                make_diagnostic(
+                    code,
+                    component_id=component_id,
+                    message=(
+                        f"{sid}: effective cap reduced from {base_cap:.4f} to {effective_cap:.4f} "
+                        f"(regime={regime_mult:.4f}, degradation={degradation:.4f})"
+                    ),
+                    evidence_refs=entry.reason_codes,
+                    overrides=overrides,
+                )
+            )
+    return effective_caps, zero_reasons, tuple(diagnostics)
 
 
 def _risk_contributions(weights: np.ndarray, covariance: np.ndarray) -> np.ndarray:
@@ -138,14 +264,22 @@ def _solve_once(
     returns: np.ndarray,
     robust_mean: np.ndarray,
     covariance: np.ndarray,
-    current: np.ndarray,
+    current_raw: np.ndarray,
     caps: np.ndarray,
     policy: StrategyBudgetPolicy,
 ) -> _CandidateResult:
     n_obs, n_strategies = returns.shape
-    cur = np.minimum(np.maximum(current, 0.0), caps)
-    if cur.sum() > policy.max_total_allocation and cur.sum() > 0.0:
-        cur = cur * (policy.max_total_allocation / cur.sum())
+    current = np.minimum(np.maximum(current_raw, 0.0), caps)
+    for group, cap in sorted(policy.style_group_max_allocations.items()):
+        mask = np.asarray(
+            [1.0 if group in dataset.metadata[sid].role.style_groups else 0.0 for sid in included_ids]
+        )
+        group_total = float(mask @ current)
+        if group_total > cap and group_total > 0.0:
+            scale = cap / group_total
+            current = np.where(mask > 0.0, current * scale, current)
+    if current.sum() > policy.max_total_allocation and current.sum() > 0.0:
+        current = current * (policy.max_total_allocation / current.sum())
 
     q_slice = slice(0, n_strategies)
     eta_index = n_strategies
@@ -171,8 +305,8 @@ def _solve_once(
             q_var <= caps,
             cp.sum(q_var) <= policy.max_total_allocation,
             z_var + returns @ q_var + eta_var >= 0.0,
-            u_var >= q_var - cur,
-            u_var >= -(q_var - cur),
+            u_var >= q_var - current,
+            u_var >= -(q_var - current),
         ]
         for role, cap in sorted(policy.role_max_allocations.items()):
             mask = np.asarray(
@@ -184,6 +318,11 @@ def _solve_once(
                 [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
             )
             cp_constraints.append(mask @ q_var >= floor)
+        for group, cap in sorted(policy.style_group_max_allocations.items()):
+            mask = np.asarray(
+                [1.0 if group in dataset.metadata[sid].role.style_groups else 0.0 for sid in included_ids]
+            )
+            cp_constraints.append(mask @ q_var <= cap)
         prob = cp.Problem(cp.Minimize(obj_expr), cp_constraints)
         tol = max(policy.solver.tolerance, 1e-9)
         try:
@@ -234,8 +373,8 @@ def _solve_once(
     constraints: list[dict[str, object]] = [
         {"type": "ineq", "fun": lambda x: policy.max_total_allocation - x[q_slice].sum()},
         {"type": "ineq", "fun": lambda x: x[z_slice] + returns @ x[q_slice] + x[eta_index]},
-        {"type": "ineq", "fun": lambda x: x[u_slice] - (x[q_slice] - cur)},
-        {"type": "ineq", "fun": lambda x: x[u_slice] + (x[q_slice] - cur)},
+        {"type": "ineq", "fun": lambda x: x[u_slice] - (x[q_slice] - current)},
+        {"type": "ineq", "fun": lambda x: x[u_slice] + (x[q_slice] - current)},
     ]
     for role, cap in sorted(policy.role_max_allocations.items()):
         mask = np.asarray(
@@ -249,11 +388,16 @@ def _solve_once(
         constraints.append(
             {"type": "ineq", "fun": lambda x, mask=mask, floor=floor: mask @ x[q_slice] - floor}
         )
+    for group, cap in sorted(policy.style_group_max_allocations.items()):
+        mask = np.asarray(
+            [1.0 if group in dataset.metadata[sid].role.style_groups else 0.0 for sid in included_ids]
+        )
+        constraints.append({"type": "ineq", "fun": lambda x, mask=mask, cap=cap: cap - mask @ x[q_slice]})
 
-    initial_returns = returns @ cur
+    initial_returns = returns @ current
     initial_eta = float(np.quantile(-initial_returns, policy.cvar_alpha))
     initial_z = np.maximum(-initial_returns - initial_eta, 0.0)
-    initial = np.concatenate([cur, [initial_eta], initial_z, np.zeros(n_strategies)])
+    initial = np.concatenate([current, [initial_eta], initial_z, np.zeros(n_strategies)])
     bounds = (
         [(0.0, float(cap)) for cap in caps]
         + [(None, None)]
@@ -299,13 +443,18 @@ def _solve_candidate(
     dataset: StrategyDataset,
     included_ids: tuple[str, ...],
     policy: StrategyBudgetPolicy,
+    *,
+    effective_caps: Mapping[str, float] | None = None,
 ) -> _CandidateResult:
     global_index = {sid: index for index, sid in enumerate(dataset.strategy_ids)}
     columns = [global_index[sid] for sid in included_ids]
     returns = np.asarray(dataset.returns[:, columns], dtype=float)
     robust_mean, covariance = _risk_inputs(returns, policy)
     current = np.asarray([dataset.metadata[sid].current_weight for sid in included_ids], dtype=float)
-    base_caps = np.asarray([dataset.metadata[sid].max_weight for sid in included_ids], dtype=float)
+    cap_source = effective_caps if effective_caps is not None else {
+        sid: dataset.metadata[sid].max_weight for sid in included_ids
+    }
+    base_caps = np.asarray([cap_source[sid] for sid in included_ids], dtype=float)
     working_caps = _volatility_tightened_caps(base_caps, covariance, policy)
 
     result = _solve_once(dataset, included_ids, returns, robust_mean, covariance, current, working_caps, policy)
@@ -324,7 +473,6 @@ def _solve_candidate(
         changed = False
         for idx, rc_val in enumerate(rc):
             if rc_val > rc_limit + 1e-4 and result.weights[idx] > policy.selection_epsilon:
-                # Damped monotone cap tightening (never relaxes approved caps)
                 ratio = max(rc_limit / float(rc_val), 0.05)
                 tightened = float(result.weights[idx]) * (ratio**0.85)
                 if tightened < next_caps[idx] - 1e-8:
@@ -333,7 +481,6 @@ def _solve_candidate(
         if not changed:
             break
         if not _role_floors_feasible(dataset, included_ids, next_caps, policy):
-            # Back off linearly until role floors remain feasible
             feasible_caps = None
             for alpha in (0.75, 0.5, 0.25, 0.1):
                 cand_caps = working_caps + alpha * (next_caps - working_caps)
@@ -360,9 +507,12 @@ def _audit(
     included_ids: tuple[str, ...],
     weights: np.ndarray,
     policy: StrategyBudgetPolicy,
+    *,
+    effective_caps: Mapping[str, float] | None = None,
 ) -> dict[str, object]:
     violations: list[str] = []
     role_allocations: dict[str, float] = {}
+    style_group_allocations: dict[str, float] = {}
     if not np.isfinite(weights).all():
         violations.append("NON_FINITE_WEIGHT")
     if float(weights.min(initial=0.0)) < -1e-9:
@@ -370,7 +520,8 @@ def _audit(
     if float(weights.sum()) > policy.max_total_allocation + 1e-7:
         violations.append("TOTAL_ALLOCATION_EXCEEDED")
     for sid, weight in zip(included_ids, weights, strict=True):
-        if weight > dataset.metadata[sid].max_weight + 1e-7:
+        cap = effective_caps[sid] if effective_caps is not None else dataset.metadata[sid].max_weight
+        if weight > cap + 1e-7:
             violations.append(f"STRATEGY_CAP_EXCEEDED:{sid}")
     for role, cap in policy.role_max_allocations.items():
         total = sum(
@@ -393,6 +544,15 @@ def _audit(
         role_allocations[role] = total
         if total < floor - 1e-7:
             violations.append(f"ROLE_FLOOR_NOT_MET:{role}")
+    for group, cap in policy.style_group_max_allocations.items():
+        total = sum(
+            float(weight)
+            for sid, weight in zip(included_ids, weights, strict=True)
+            if group in dataset.metadata[sid].role.style_groups
+        )
+        style_group_allocations[group] = total
+        if total > cap + 1e-7:
+            violations.append(f"STYLE_GROUP_CAP_EXCEEDED:{group}")
     family_positive: dict[str, int] = {}
     for sid, weight in zip(included_ids, weights, strict=True):
         family = dataset.metadata[sid].family_id
@@ -426,7 +586,7 @@ def _audit(
         }
     if violations:
         raise AuditFailure(",".join(violations))
-    audit_payload: dict[str, object] = {
+    detail: dict[str, object] = {
         "schema_version": "post_solve_audit/1.0",
         "status": "PASS",
         "hard_constraint_violations": [],
@@ -437,8 +597,13 @@ def _audit(
         "role_max_allocations": dict(policy.role_max_allocations),
         "family_positive_counts": family_positive,
     }
-    audit_payload.update(risk_audit_extra)
-    return audit_payload
+    if policy.style_group_max_allocations:
+        detail["style_group_allocations"] = style_group_allocations
+        detail["style_group_max_allocations"] = dict(policy.style_group_max_allocations)
+    if effective_caps is not None and (policy.regime_scaling_enabled or policy.dynamic_feedback_enabled):
+        detail["effective_caps"] = {sid: float(effective_caps[sid]) for sid in sorted(effective_caps)}
+    detail.update(risk_audit_extra)
+    return detail
 
 
 class StrategyBudgetModel:
@@ -451,10 +616,18 @@ class StrategyBudgetModel:
     ) -> ValidationResult:
         dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
         budget_policy: StrategyBudgetPolicy = policy.extension
-        diagnostics: list[Diagnostic] = []
+        runtime_context = _extract_runtime_context(inputs)
+        effective_caps, _, context_diagnostics = _resolve_effective_caps(
+            dataset,
+            budget_policy,
+            runtime_context,
+            component_id=self.plugin_id,
+            overrides=policy.diagnostic_severity_overrides,
+        )
+        diagnostics: list[Diagnostic] = list(context_diagnostics)
         for role, floor in budget_policy.role_min_allocations.items():
             qualified_capacity = sum(
-                dataset.metadata[sid].max_weight
+                effective_caps[sid]
                 for sid in dataset.strategy_ids
                 if role in dataset.metadata[sid].role.qualified_functions
             )
@@ -480,9 +653,17 @@ class StrategyBudgetModel:
     ) -> StrategyBudgetSolution:
         dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
         budget_policy: StrategyBudgetPolicy = policy.extension
+        runtime_context = _extract_runtime_context(inputs)
+        effective_caps, zero_reasons, context_diagnostics = _resolve_effective_caps(
+            dataset,
+            budget_policy,
+            runtime_context,
+            component_id=self.plugin_id,
+            overrides=policy.diagnostic_severity_overrides,
+        )
         for role, floor in budget_policy.role_min_allocations.items():
             qualified_capacity = sum(
-                dataset.metadata[sid].max_weight
+                effective_caps[sid]
                 for sid in dataset.strategy_ids
                 if role in dataset.metadata[sid].role.qualified_functions
             )
@@ -491,12 +672,16 @@ class StrategyBudgetModel:
                     f"role floor cannot be met for {role}: required={floor}, capacity={qualified_capacity}"
                 )
         robust_mean, _ = _risk_inputs(np.asarray(dataset.returns, dtype=float), budget_policy)
-        combinations = _family_combinations(dataset, robust_mean, budget_policy)
+        combinations = _family_combinations(
+            dataset, robust_mean, budget_policy, effective_caps=effective_caps
+        )
         successes: list[_CandidateResult] = []
         failures: list[str] = []
         for included in combinations:
             try:
-                successes.append(_solve_candidate(dataset, included, budget_policy))
+                successes.append(
+                    _solve_candidate(dataset, included, budget_policy, effective_caps=effective_caps)
+                )
             except SolverFailure as exc:
                 failures.append(str(exc))
         if not successes:
@@ -509,7 +694,7 @@ class StrategyBudgetModel:
         )
         best = replace(best, weights=quantized_weights)
 
-        audit = _audit(dataset, best.included_ids, best.weights, budget_policy)
+        audit = _audit(dataset, best.included_ids, best.weights, budget_policy, effective_caps=effective_caps)
         selected_map = {
             sid: float(weight) for sid, weight in zip(best.included_ids, best.weights, strict=True)
         }
@@ -517,11 +702,14 @@ class StrategyBudgetModel:
         for sid in dataset.strategy_ids:
             weight = selected_map.get(sid, 0.0)
             selected = weight > budget_policy.selection_epsilon
-            reason = (
-                "SELECTED"
-                if selected
-                else ("FAMILY_NOT_SELECTED" if sid not in best.included_ids else "ZERO_OPTIMAL_WEIGHT")
-            )
+            if selected:
+                reason = "SELECTED"
+            elif sid in zero_reasons:
+                reason = zero_reasons[sid]
+            elif sid not in best.included_ids:
+                reason = "FAMILY_NOT_SELECTED"
+            else:
+                reason = "ZERO_OPTIMAL_WEIGHT"
             meta = dataset.metadata[sid]
             allocations.append(
                 AllocationRow(
@@ -538,7 +726,7 @@ class StrategyBudgetModel:
         expected_daily = float(best.robust_mean @ total_weights)
         variance = float(total_weights @ best.covariance @ total_weights)
         cash_weight = quantize_float(max(0.0, 1.0 - float(total_weights.sum())), precision)
-        diagnostics = tuple(
+        diagnostics = context_diagnostics + tuple(
             make_diagnostic(
                 DiagnosticCode.FAMILY_CANDIDATE_SOLVER_FAILED,
                 component_id=self.plugin_id,
@@ -575,10 +763,18 @@ class StrategyBudgetModel:
         loaded dataset object."""
         dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
         budget_policy: StrategyBudgetPolicy = policy.extension
-        included_ids = tuple(row.strategy_id for row in solution.allocations if row.selected)
-        weights = np.asarray([row.allocation for row in solution.allocations if row.selected], dtype=float)
+        runtime_context = _extract_runtime_context(inputs)
+        effective_caps, _, _ = _resolve_effective_caps(
+            dataset,
+            budget_policy,
+            runtime_context,
+            component_id=self.plugin_id,
+            overrides=policy.diagnostic_severity_overrides,
+        )
+        included_ids = tuple(row.strategy_id for row in solution.allocations)
+        weights = np.asarray([row.allocation for row in solution.allocations], dtype=float)
         try:
-            detail = _audit(dataset, included_ids, weights, budget_policy)
+            detail = _audit(dataset, included_ids, weights, budget_policy, effective_caps=effective_caps)
         except AuditFailure as exc:
             return AuditResult(status="AUDIT_FAILED", violations=tuple(str(exc).split(",")))
         return AuditResult(status="PASS", violations=(), detail=detail)
@@ -592,6 +788,14 @@ class StrategyBudgetModel:
         uniformly de-risking it, or moving fully to cash."""
         dataset = inputs.require("strategy_returns", ShortAlphaStrategyInputs).dataset
         budget_policy: StrategyBudgetPolicy = policy.extension
+        runtime_context = _extract_runtime_context(inputs)
+        effective_caps, _, context_diagnostics = _resolve_effective_caps(
+            dataset,
+            budget_policy,
+            runtime_context,
+            component_id=self.plugin_id,
+            overrides=policy.diagnostic_severity_overrides,
+        )
         precision = policy.decision_precision.weight
         objective = stage.objective
         overrides = dict(stage.overrides)
@@ -606,10 +810,16 @@ class StrategyBudgetModel:
             raise ModelBlocked(f"StrategyBudgetModel has no fallback_solution for objective {objective!r}")
 
         raw_weights = {
-            sid: min(max(dataset.metadata[sid].current_weight, 0.0), dataset.metadata[sid].max_weight)
-            * factor
+            sid: min(max(dataset.metadata[sid].current_weight, 0.0), effective_caps[sid]) * factor
             for sid in dataset.strategy_ids
         }
+        for group, cap in sorted(budget_policy.style_group_max_allocations.items()):
+            members = [sid for sid in dataset.strategy_ids if group in dataset.metadata[sid].role.style_groups]
+            group_total = sum(raw_weights[sid] for sid in members)
+            if group_total > cap and group_total > 0.0:
+                scale = cap / group_total
+                for sid in members:
+                    raw_weights[sid] *= scale
         total = sum(raw_weights.values())
         if total > budget_policy.max_total_allocation and total > 0:
             scale = budget_policy.max_total_allocation / total
@@ -647,7 +857,7 @@ class StrategyBudgetModel:
             variance = 0.0
             daily_cvar = 0.0
 
-        audit = _audit(dataset, included_ids, weights_array, budget_policy)
+        audit = _audit(dataset, included_ids, weights_array, budget_policy, effective_caps=effective_caps)
         cash_weight = quantize_float(max(0.0, 1.0 - float(weights_array.sum())), precision)
         return StrategyBudgetSolution(
             status=RunStatus.ANCHOR_FALLBACK,
@@ -660,7 +870,7 @@ class StrategyBudgetModel:
             objective_value=0.0,
             solver_metadata={"fallback_objective": objective, "fallback_factor": factor},
             audit=audit,
-            diagnostics=(),
+            diagnostics=context_diagnostics,
         )
 
     @staticmethod

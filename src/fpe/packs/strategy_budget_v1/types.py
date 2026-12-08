@@ -24,6 +24,8 @@ class RoleEvidence:
     empirical_status: str
     base_strategy_id: str | None = None
     limits: Mapping[str, float] = field(default_factory=dict)
+    style_groups: tuple[str, ...] = ()
+
 
     @property
     def is_eligible_standalone(self) -> bool:

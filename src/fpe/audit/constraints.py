@@ -16,17 +16,16 @@ def independent_audit_strategy_budget(
     role_evidence_path: Path,
     policy: StrategyBudgetPolicy,
     tolerance: float,
+    runtime_context_path: Path | None = None,
 ) -> AuditResult:
     """Re-derives every STRATEGY_BUDGET hard constraint independently from
-    raw input files (runtime_specs.json, role_evidence.yaml) and re-checks
-    the *published* allocations against them.
+    raw input files (runtime_specs.json, role_evidence.yaml, and optional
+    strategy_runtime_context.yaml) and re-checks the *published* allocations
+    against them.
 
     Deliberately does not import fpe.packs.strategy_budget_v1.model or
     fpe.providers.strategy.short_alpha_bundle, and does not accept a
-    StrategyDataset — only the two raw files and the already-compiled
-    Policy. A bug shared between the solver's own audit and this one would
-    have to be a bug in this file itself, not a bug the two functions
-    happen to share by construction.
+    StrategyDataset — only the raw files and the already-compiled Policy.
     """
     specs_raw = json.loads((bundle_dir / "runtime_specs.json").read_text(encoding="utf-8"))
     specs: Mapping[str, Any] = specs_raw.get("specs") or {}
@@ -35,8 +34,20 @@ def independent_audit_strategy_budget(
         str(item["strategy_id"]): item for item in role_raw.get("strategies", []) if isinstance(item, Mapping)
     }
 
+    needs_context = policy.regime_scaling_enabled or policy.dynamic_feedback_enabled
+    context_entries: dict[str, Mapping[str, Any]] = {}
     violations: list[str] = []
+    if needs_context:
+        if runtime_context_path is None:
+            violations.append("MISSING_RUNTIME_CONTEXT")
+        else:
+            ctx_raw = load_yaml_mapping(runtime_context_path)
+            for item in ctx_raw.get("strategies", []):
+                if isinstance(item, Mapping) and item.get("strategy_id"):
+                    context_entries[str(item["strategy_id"])] = item
+
     role_allocations: dict[str, float] = {}
+    style_group_allocations: dict[str, float] = {}
     family_positive: dict[str, int] = {}
     total = 0.0
 
@@ -55,11 +66,41 @@ def independent_audit_strategy_budget(
         role_cap = (role.get("limits") or {}).get("max_role_budget")
         if role_cap is not None:
             cap = min(cap, float(role_cap))
+
+        if needs_context and runtime_context_path is not None:
+            ctx_entry = context_entries.get(sid)
+            if ctx_entry is None:
+                violations.append(f"MISSING_RUNTIME_CONTEXT_STRATEGY:{sid}")
+            else:
+                raw_regime = ctx_entry["regime_multiplier"] if "regime_multiplier" in ctx_entry else 1.0
+                raw_deg = ctx_entry["degradation_score"] if "degradation_score" in ctx_entry else 0.0
+                if (
+                    (policy.regime_scaling_enabled and (isinstance(raw_regime, bool) or raw_regime is None))
+                    or (policy.dynamic_feedback_enabled and (isinstance(raw_deg, bool) or raw_deg is None))
+                ):
+                    violations.append(f"INVALID_RUNTIME_CONTEXT_BOUNDS:{sid}")
+                else:
+                    try:
+                        regime_mult = float(raw_regime) if policy.regime_scaling_enabled else 1.0
+                        deg_score = float(raw_deg) if policy.dynamic_feedback_enabled else 0.0
+                    except (TypeError, ValueError):
+                        violations.append(f"INVALID_RUNTIME_CONTEXT_BOUNDS:{sid}")
+                    else:
+                        if not (0.0 <= regime_mult <= 1.0) or not (0.0 <= deg_score <= 1.0):
+                            violations.append(f"INVALID_RUNTIME_CONTEXT_BOUNDS:{sid}")
+                        else:
+                            cap = cap * regime_mult * (1.0 - deg_score)
+
         if weight > cap + tolerance:
             violations.append(f"STRATEGY_CAP_EXCEEDED:{sid}")
 
         for function_name in role.get("qualified_functions") or ():
             role_allocations[str(function_name)] = role_allocations.get(str(function_name), 0.0) + weight
+
+        for group_name in role.get("style_groups") or ():
+            style_group_allocations[str(group_name)] = (
+                style_group_allocations.get(str(group_name), 0.0) + weight
+            )
 
         family = spec.get("family_id")
         if family and weight > policy.selection_epsilon:
@@ -73,17 +114,26 @@ def independent_audit_strategy_budget(
     for role_name, floor in policy.role_min_allocations.items():
         if role_allocations.get(role_name, 0.0) < floor - tolerance:
             violations.append(f"ROLE_FLOOR_NOT_MET:{role_name}")
+    for group_name, cap in policy.style_group_max_allocations.items():
+        if style_group_allocations.get(group_name, 0.0) > cap + tolerance:
+            violations.append(f"STYLE_GROUP_CAP_EXCEEDED:{group_name}")
     if any(count > 1 for count in family_positive.values()):
         violations.append("FAMILY_EXCLUSIVITY_VIOLATED")
+
+    detail: dict[str, Any] = {
+        "schema_version": "constraint_audit/1.0",
+        "total_allocation": total,
+        "role_allocations": role_allocations,
+        "family_positive_counts": family_positive,
+        "tolerance": tolerance,
+    }
+    if policy.style_group_max_allocations or style_group_allocations:
+        detail["style_group_allocations"] = style_group_allocations
+        detail["style_group_max_allocations"] = dict(policy.style_group_max_allocations)
 
     return AuditResult(
         status="PASS" if not violations else "AUDIT_FAILED",
         violations=tuple(violations),
-        detail={
-            "schema_version": "constraint_audit/1.0",
-            "total_allocation": total,
-            "role_allocations": role_allocations,
-            "family_positive_counts": family_positive,
-            "tolerance": tolerance,
-        },
+        detail=detail,
     )
+
