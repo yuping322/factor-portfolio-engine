@@ -72,12 +72,24 @@ def independent_audit_strategy_budget(
             if ctx_entry is None:
                 violations.append(f"MISSING_RUNTIME_CONTEXT_STRATEGY:{sid}")
             else:
-                regime_mult = float(ctx_entry.get("regime_multiplier", 1.0)) if policy.regime_scaling_enabled else 1.0
-                deg_score = float(ctx_entry.get("degradation_score", 0.0)) if policy.dynamic_feedback_enabled else 0.0
-                if not (0.0 <= regime_mult <= 1.0) or not (0.0 <= deg_score <= 1.0):
+                raw_regime = ctx_entry["regime_multiplier"] if "regime_multiplier" in ctx_entry else 1.0
+                raw_deg = ctx_entry["degradation_score"] if "degradation_score" in ctx_entry else 0.0
+                if (
+                    (policy.regime_scaling_enabled and (isinstance(raw_regime, bool) or raw_regime is None))
+                    or (policy.dynamic_feedback_enabled and (isinstance(raw_deg, bool) or raw_deg is None))
+                ):
                     violations.append(f"INVALID_RUNTIME_CONTEXT_BOUNDS:{sid}")
                 else:
-                    cap = cap * regime_mult * (1.0 - deg_score)
+                    try:
+                        regime_mult = float(raw_regime) if policy.regime_scaling_enabled else 1.0
+                        deg_score = float(raw_deg) if policy.dynamic_feedback_enabled else 0.0
+                    except (TypeError, ValueError):
+                        violations.append(f"INVALID_RUNTIME_CONTEXT_BOUNDS:{sid}")
+                    else:
+                        if not (0.0 <= regime_mult <= 1.0) or not (0.0 <= deg_score <= 1.0):
+                            violations.append(f"INVALID_RUNTIME_CONTEXT_BOUNDS:{sid}")
+                        else:
+                            cap = cap * regime_mult * (1.0 - deg_score)
 
         if weight > cap + tolerance:
             violations.append(f"STRATEGY_CAP_EXCEEDED:{sid}")

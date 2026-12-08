@@ -27,6 +27,16 @@ def _parse_iso_datetime(value: Any, field: str) -> datetime:
     return parsed
 
 
+def _parse_float(value: Any, field: str) -> float:
+    if isinstance(value, bool) or value is None:
+        raise ContractError(f"strategy runtime context {field} must be a finite number, got {value!r}")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ContractError(f"strategy runtime context {field} must be a finite number, got {value!r}") from exc
+    return parsed
+
+
 def load_strategy_runtime_context(path: Path) -> StrategyRuntimeContext:
     raw = load_yaml_mapping(path)
     schema_version = str(raw.get("schema_version", ""))
@@ -46,7 +56,9 @@ def load_strategy_runtime_context(path: Path) -> StrategyRuntimeContext:
         raise ContractError("strategy runtime context market_regime must be a mapping")
     regime_id = str(market_regime["regime_id"]) if market_regime.get("regime_id") is not None else None
     regime_confidence = (
-        float(market_regime["confidence"]) if market_regime.get("confidence") is not None else None
+        _parse_float(market_regime["confidence"], "market_regime.confidence")
+        if market_regime.get("confidence") is not None
+        else None
     )
 
     rows = raw.get("strategies")
@@ -61,13 +73,17 @@ def load_strategy_runtime_context(path: Path) -> StrategyRuntimeContext:
         if not sid or sid in entries:
             raise ContractError(f"invalid or duplicate strategy_id in strategy runtime context: {sid!r}")
         raw_reasons = item.get("reason_codes", [])
+        if raw_reasons is None:
+            raw_reasons = []
         if not isinstance(raw_reasons, list):
             raise ContractError(f"reason_codes must be a list for {sid}")
         reasons = tuple(str(code) for code in raw_reasons if str(code))
+        raw_regime = item["regime_multiplier"] if "regime_multiplier" in item else 1.0
+        raw_deg = item["degradation_score"] if "degradation_score" in item else 0.0
         entries[sid] = StrategyContextEntry(
             strategy_id=sid,
-            regime_multiplier=float(item.get("regime_multiplier", 1.0)),
-            degradation_score=float(item.get("degradation_score", 0.0)),
+            regime_multiplier=_parse_float(raw_regime, f"{sid}.regime_multiplier"),
+            degradation_score=_parse_float(raw_deg, f"{sid}.degradation_score"),
             reason_codes=reasons,
         )
 

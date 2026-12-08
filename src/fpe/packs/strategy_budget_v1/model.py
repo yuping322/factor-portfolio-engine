@@ -63,8 +63,15 @@ def _family_combinations(
     dataset: StrategyDataset,
     robust_mean: np.ndarray,
     policy: StrategyBudgetPolicy,
+    *,
+    effective_caps: Mapping[str, float] | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     score = {sid: float(robust_mean[index]) for index, sid in enumerate(dataset.strategy_ids)}
+    cap_source = (
+        effective_caps
+        if effective_caps is not None
+        else {sid: dataset.metadata[sid].max_weight for sid in dataset.strategy_ids}
+    )
     ungrouped: list[str] = []
     groups: dict[str, list[str]] = {}
     for sid in dataset.strategy_ids:
@@ -75,7 +82,14 @@ def _family_combinations(
             ungrouped.append(sid)
     choices: list[tuple[str, ...]] = []
     for family in sorted(groups):
-        members = sorted(groups[family], key=lambda sid: (-score[sid], sid))
+        members = sorted(
+            groups[family],
+            key=lambda sid: (
+                0 if cap_source[sid] >= policy.selection_epsilon else 1,
+                -score[sid],
+                sid,
+            ),
+        )
         members = members[: policy.max_versions_per_family]
         choices.append(tuple(members))
     count = math.prod(len(item) for item in choices) if choices else 1
@@ -466,7 +480,9 @@ class StrategyBudgetModel:
                     f"role floor cannot be met for {role}: required={floor}, capacity={qualified_capacity}"
                 )
         robust_mean, _ = _risk_inputs(np.asarray(dataset.returns, dtype=float), budget_policy)
-        combinations = _family_combinations(dataset, robust_mean, budget_policy)
+        combinations = _family_combinations(
+            dataset, robust_mean, budget_policy, effective_caps=effective_caps
+        )
         successes: list[_CandidateResult] = []
         failures: list[str] = []
         for included in combinations:
@@ -563,8 +579,8 @@ class StrategyBudgetModel:
             component_id=self.plugin_id,
             overrides=policy.diagnostic_severity_overrides,
         )
-        included_ids = tuple(row.strategy_id for row in solution.allocations if row.selected)
-        weights = np.asarray([row.allocation for row in solution.allocations if row.selected], dtype=float)
+        included_ids = tuple(row.strategy_id for row in solution.allocations)
+        weights = np.asarray([row.allocation for row in solution.allocations], dtype=float)
         try:
             detail = _audit(dataset, included_ids, weights, budget_policy, effective_caps=effective_caps)
         except AuditFailure as exc:

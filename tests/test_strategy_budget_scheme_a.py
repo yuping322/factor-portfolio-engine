@@ -450,3 +450,198 @@ def test_independent_auditor_catches_effective_cap_breach(tmp_path: Path) -> Non
     )
     assert not audit.passed
     assert "STRATEGY_CAP_EXCEEDED:micro_a" in audit.violations
+
+
+def test_disabled_family_member_does_not_crowd_out_active_sibling(tmp_path: Path) -> None:
+    """Regression: when max_versions_per_family=1 and the highest-return member
+    of a family is disabled by regime/degradation, the active sibling must still
+    be selected instead of being truncated away."""
+    bundle = tmp_path / "saa_run"
+    bundle.mkdir(parents=True, exist_ok=True)
+    dates = pd.date_range("2026-07-01", periods=45, freq="B")
+    rng = np.random.default_rng(31)
+    rows = []
+    # micro_v1 has higher historical drift than micro_v2, both in fam_micro
+    for sid, version, drift in (("micro_v1", "v1", 0.0030), ("micro_v2", "v2", 0.0015)):
+        noise = rng.normal(0.0, 0.0004, len(dates))
+        for dt, val in zip(dates, drift + noise, strict=True):
+            rows.append(
+                {
+                    "strategy_id": sid,
+                    "strategy_version": version,
+                    "scenario_id": "next_vwap_15bp_2pct",
+                    "trade_date": dt,
+                    "known_at": pd.Timestamp("2026-09-02T17:00:00Z"),
+                    "net_return": val,
+                }
+            )
+    pd.DataFrame(rows).to_parquet(bundle / "standalone_strategy_daily_pnl.parquet", index=False)
+    (bundle / "runtime_specs.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "runtime_specs/1.0",
+                "specs": {
+                    "micro_v1": {
+                        "strategy_version": "v1",
+                        "family_id": "fam_micro",
+                        "max_portfolio_weight": 0.4,
+                        "card_sha256": "c1",
+                    },
+                    "micro_v2": {
+                        "strategy_version": "v2",
+                        "family_id": "fam_micro",
+                        "max_portfolio_weight": 0.4,
+                        "card_sha256": "c2",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (bundle / "manifest.json").write_text(json.dumps({"schema_version": "short_alpha_run_manifest/1.0"}))
+    _write_yaml(
+        tmp_path / "base_profile.yaml",
+        {
+            "schema_version": "admission_config/1.1",
+            "mode": "paper_daily",
+            "data": {"provider": "local_tushare", "root": "data", "strict": True},
+            "run": {"run_id": "base", "start": "2021-01-01", "end": "2026-08-31"},
+            "strategies": [
+                {"strategy_id": "micro_v1", "version": "v1", "allocation": 0.2, "run_state": "PAPER"},
+                {"strategy_id": "micro_v2", "version": "v2", "allocation": 0.0, "run_state": "PAPER"},
+            ],
+            "periods": {
+                "research": ["2021-01-01", "2022-12-31"],
+                "validation": ["2023-01-01", "2024-06-30"],
+                "lockbox": ["2024-07-01", "2026-08-31"],
+            },
+            "evaluation": {"sleeve_mode": "portfolio", "benchmark": "csi1000"},
+            "execution": {
+                "default_entry": "next_vwap",
+                "scenarios": ["next_vwap"],
+                "one_way_costs": [0.0015],
+                "primary_scenario": "next_vwap_15bp_2pct",
+                "participation_rate": 0.02,
+                "min_amount_cny": 20000000,
+                "max_open_gap": 0.07,
+            },
+            "portfolio": {"capital_base_cny": 10000000},
+            "outputs": {"root": "runs", "fingerprint_inputs": True},
+        },
+    )
+    _write_yaml(
+        tmp_path / "roles.yaml",
+        {
+            "schema_version": "role_evidence_set/1.0",
+            "known_at": "2026-09-02T17:00:00Z",
+            "strategies": [
+                {
+                    "strategy_id": sid,
+                    "eligibility_state": "ELIGIBLE",
+                    "intended_functions": ["RETURN"],
+                    "qualified_functions": ["RETURN"],
+                    "implementation_form": "STANDALONE",
+                    "evidence_id": f"ev-{sid}",
+                    "logic_status": "PASS",
+                    "empirical_status": "PASS",
+                }
+                for sid in ("micro_v1", "micro_v2")
+            ],
+        },
+    )
+    _write_yaml(
+        tmp_path / "policy.yaml",
+        {
+            "schema_version": "portfolio_policy/1.0",
+            "decision_level": "STRATEGY_BUDGET",
+            "regime_scaling_enabled": True,
+            "family_selection": {"max_versions_per_family": 1},
+            "constraints": {"min_cash": 0.2, "max_total_allocation": 0.8, "default_max_strategy_weight": 0.4},
+        },
+    )
+    _write_yaml(
+        tmp_path / "ctx.yaml",
+        {
+            "schema_version": "strategy_runtime_context/1.0",
+            "source_id": "short_alpha_admission",
+            "source_version": "1.0.0",
+            "as_of": "2026-09-02T15:00:00+08:00",
+            "known_at": "2026-09-02T17:00:00+08:00",
+            "strategies": [
+                {"strategy_id": "micro_v1", "regime_multiplier": 0.0},
+                {"strategy_id": "micro_v2", "regime_multiplier": 1.0},
+            ],
+        },
+    )
+    spec_path = tmp_path / "run_spec.yaml"
+    _write_yaml(
+        spec_path,
+        {
+            "schema_version": "run_spec/2.0",
+            "run_id": "family_sibling",
+            "decision_at": "2026-09-03T08:00:00Z",
+            "known_at_cutoff": "2026-09-03T08:00:00Z",
+            "valid_from": "2026-09-03",
+            "decision_level": "STRATEGY_BUDGET",
+            "seed": 42,
+            "publish_root": "runs",
+            "policy": "policy.yaml",
+            "inputs": [
+                {
+                    "name": "strategy_returns",
+                    "kind": "STRATEGY_RETURNS_BUNDLE",
+                    "provider": "fpe.providers.strategy.short_alpha_bundle",
+                    "paths": {
+                        "bundle": "saa_run",
+                        "role_evidence": "roles.yaml",
+                        "base_profile": "base_profile.yaml",
+                    },
+                },
+                {
+                    "name": "strategy_runtime_context",
+                    "kind": "STRATEGY_RUNTIME_CONTEXT",
+                    "provider": "fpe.providers.strategy.runtime_context",
+                    "path": "ctx.yaml",
+                },
+            ],
+        },
+    )
+    result = PortfolioEngine().optimize(spec_path)
+    by_id = {row["strategy_id"]: row for row in result.portfolio_release["allocations"]}
+    assert by_id["micro_v1"]["allocation"] == 0.0
+    assert by_id["micro_v1"]["reason"] == "REGIME_DISABLED"
+    assert by_id["micro_v2"]["selected"] is True
+    assert by_id["micro_v2"]["allocation"] > 0.1
+
+
+def test_bool_and_null_values_rejected_cleanly(tmp_path: Path) -> None:
+    for bad_val in (None, True, "bad"):
+        with pytest.raises(PolicyError):
+            compile_policy(
+                {
+                    "schema_version": "portfolio_policy/1.0",
+                    "decision_level": "STRATEGY_BUDGET",
+                    "constraints": {
+                        "min_cash": 0.2,
+                        "max_total_allocation": 0.8,
+                        "style_group_max_allocations": {"MICRO_CAP": bad_val},
+                    },
+                }
+            )
+
+    for bad_mult in (None, True):
+        spec_path = _build_scheme_a_workspace(
+            tmp_path / f"bad_{bad_mult}",
+            policy_overrides={"regime_scaling_enabled": True},
+            runtime_context={
+                "schema_version": "strategy_runtime_context/1.0",
+                "source_id": "short_alpha_admission",
+                "source_version": "1.0.0",
+                "as_of": "2026-09-02T15:00:00+08:00",
+                "known_at": "2026-09-02T17:00:00+08:00",
+                "strategies": [{"strategy_id": "micro_a", "regime_multiplier": bad_mult}],
+            },
+        )
+        with pytest.raises(ContractError):
+            PortfolioEngine().optimize(spec_path)
+

@@ -302,11 +302,22 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     raw_style_caps = constraints.get("style_group_max_allocations") or {}
     if not isinstance(raw_style_caps, Mapping):
         raise PolicyError("style_group_max_allocations must be a mapping")
-    style_group_caps = {str(k).strip(): float(v) for k, v in raw_style_caps.items()}
-    if any(not key for key in style_group_caps):
-        raise PolicyError("style_group_max_allocations keys must be non-empty strings")
-    if any(not (0.0 <= cap <= 1.0) for cap in style_group_caps.values()):
-        raise PolicyError("style_group_max_allocations values must be in [0, 1]")
+    style_group_caps: dict[str, float] = {}
+    for raw_key, raw_val in raw_style_caps.items():
+        key = str(raw_key).strip()
+        if not key:
+            raise PolicyError("style_group_max_allocations keys must be non-empty strings")
+        if key in style_group_caps:
+            raise PolicyError(f"duplicate style_group_max_allocations key: {key!r}")
+        if isinstance(raw_val, bool) or raw_val is None:
+            raise PolicyError(f"style_group_max_allocations[{key!r}] must be a number in [0, 1]")
+        try:
+            cap_val = float(raw_val)
+        except (TypeError, ValueError) as exc:
+            raise PolicyError(f"style_group_max_allocations[{key!r}] must be a number in [0, 1]") from exc
+        if not (0.0 <= cap_val <= 1.0):
+            raise PolicyError("style_group_max_allocations values must be in [0, 1]")
+        style_group_caps[key] = cap_val
     regime_scaling_enabled = bool(raw.get("regime_scaling_enabled", False))
     dynamic_feedback_enabled = bool(raw.get("dynamic_feedback_enabled", False))
     values = {
