@@ -264,6 +264,9 @@ class StrategyBudgetPolicy:
     default_max_strategy_weight: float
     role_min_allocations: Mapping[str, float] = field(default_factory=dict)
     role_max_allocations: Mapping[str, float] = field(default_factory=dict)
+    style_group_max_allocations: Mapping[str, float] = field(default_factory=dict)
+    regime_scaling_enabled: bool = False
+    dynamic_feedback_enabled: bool = False
     max_family_combinations: int = 256
     max_versions_per_family: int = 4
     selection_epsilon: float = 1e-6
@@ -296,6 +299,16 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     invalid_roles = sorted((set(role_floors) | set(role_caps)) - allowed_roles)
     if invalid_roles:
         raise PolicyError(f"unsupported economic functions in role constraints: {invalid_roles}")
+    raw_style_caps = constraints.get("style_group_max_allocations") or {}
+    if not isinstance(raw_style_caps, Mapping):
+        raise PolicyError("style_group_max_allocations must be a mapping")
+    style_group_caps = {str(k).strip(): float(v) for k, v in raw_style_caps.items()}
+    if any(not key for key in style_group_caps):
+        raise PolicyError("style_group_max_allocations keys must be non-empty strings")
+    if any(not (0.0 <= cap <= 1.0) for cap in style_group_caps.values()):
+        raise PolicyError("style_group_max_allocations values must be in [0, 1]")
+    regime_scaling_enabled = bool(raw.get("regime_scaling_enabled", False))
+    dynamic_feedback_enabled = bool(raw.get("dynamic_feedback_enabled", False))
     values = {
         "annualization": int(raw.get("annualization", 252)),
         "risk_aversion": float(objective.get("risk_aversion", 4.0)),
@@ -333,7 +346,7 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         if floor > role_caps.get(role, 1.0):
             raise PolicyError(f"role allocation floor exceeds cap for {role}")
 
-    normalized = {
+    normalized: dict[str, Any] = {
         "schema_version": "portfolio_policy/1.0",
         "decision_level": decision_level.value,
         "return_column": str(raw.get("return_column", "net_return")),
@@ -347,6 +360,13 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
             "tolerance": float(solver_raw.get("tolerance", 1e-10)),
         },
     }
+    # Preserve 0.1.0 policy_sha256 when Scheme A extensions are left at their defaults.
+    if style_group_caps:
+        normalized["style_group_max_allocations"] = style_group_caps
+    if regime_scaling_enabled:
+        normalized["regime_scaling_enabled"] = True
+    if dynamic_feedback_enabled:
+        normalized["dynamic_feedback_enabled"] = True
     if normalized["solver"]["method"] != "SLSQP":
         raise PolicyError("the MVP supports only the SLSQP solver adapter")
     return StrategyBudgetPolicy(
@@ -366,6 +386,9 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         default_max_strategy_weight=values["default_max_strategy_weight"],
         role_min_allocations=role_floors,
         role_max_allocations=role_caps,
+        style_group_max_allocations=style_group_caps,
+        regime_scaling_enabled=regime_scaling_enabled,
+        dynamic_feedback_enabled=dynamic_feedback_enabled,
         max_family_combinations=values["max_family_combinations"],
         max_versions_per_family=values["max_versions_per_family"],
         selection_epsilon=values["selection_epsilon"],

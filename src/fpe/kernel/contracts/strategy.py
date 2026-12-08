@@ -116,3 +116,59 @@ class StrategyReleaseSet:
 
     def runnable_ids(self) -> tuple[str, ...]:
         return tuple(sorted(sid for sid, entry in self.releases.items() if entry.is_runnable))
+
+
+@dataclass(frozen=True)
+class StrategyContextEntry:
+    """Point-in-time runtime applicability and realization degradation for one
+    strategy in STRATEGY_BUDGET (Scheme A). Both signals can only reduce a
+    strategy's effective budget cap; they never raise it above approved limits."""
+
+    strategy_id: str
+    regime_multiplier: float = 1.0
+    degradation_score: float = 0.0
+    reason_codes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.strategy_id:
+            raise ContractError("StrategyContextEntry.strategy_id must be non-empty")
+        for name, value in (
+            ("regime_multiplier", self.regime_multiplier),
+            ("degradation_score", self.degradation_score),
+        ):
+            if not (0.0 <= value <= 1.0):
+                raise ContractError(f"StrategyContextEntry.{name} must be in [0, 1], got {value}")
+
+
+@dataclass(frozen=True)
+class StrategyRuntimeContext:
+    """Immutable, point-in-time context snapshot feeding market-regime
+    applicability and realized-performance degradation into STRATEGY_BUDGET."""
+
+    schema_version: str
+    source_id: str
+    source_version: str
+    as_of: datetime
+    known_at: datetime
+    valid_until: datetime | None = None
+    regime_id: str | None = None
+    regime_confidence: float | None = None
+    strategies: Mapping[str, StrategyContextEntry] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.schema_version != "strategy_runtime_context/1.0":
+            raise ContractError(
+                f"unsupported strategy runtime context schema: {self.schema_version}; "
+                "expected strategy_runtime_context/1.0"
+            )
+        if not self.source_id or not self.source_version:
+            raise ContractError("StrategyRuntimeContext requires non-empty source_id and source_version")
+        if self.as_of.tzinfo is None or self.known_at.tzinfo is None:
+            raise ContractError("StrategyRuntimeContext.as_of and known_at must include a timezone")
+        if self.valid_until is not None and self.valid_until.tzinfo is None:
+            raise ContractError("StrategyRuntimeContext.valid_until must include a timezone")
+        if self.regime_confidence is not None and not (0.0 <= self.regime_confidence <= 1.0):
+            raise ContractError(
+                f"StrategyRuntimeContext.regime_confidence must be in [0, 1], got {self.regime_confidence}"
+            )
+

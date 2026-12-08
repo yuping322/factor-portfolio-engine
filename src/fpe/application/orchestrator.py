@@ -175,6 +175,16 @@ def _run_independent_audit(prepared: PreparedRun, solution: DecisionSolution) ->
         ref = prepared.spec.inputs.get("strategy_returns")
         if ref is None or not isinstance(prepared.loaded.get("strategy_returns"), ShortAlphaStrategyInputs):
             return None
+        context_ref = prepared.spec.inputs.get("strategy_runtime_context")
+        if context_ref is None:
+            context_ref = next(
+                (
+                    candidate
+                    for candidate in prepared.spec.inputs.values()
+                    if candidate.kind is providers_base.InputKind.STRATEGY_RUNTIME_CONTEXT
+                ),
+                None,
+            )
         allocations = solution.decision_payload()["allocations"]
         return independent_audit_strategy_budget(
             allocations=tuple(allocations),
@@ -182,6 +192,7 @@ def _run_independent_audit(prepared: PreparedRun, solution: DecisionSolution) ->
             role_evidence_path=ref.paths["role_evidence"],
             policy=prepared.policy.extension,
             tolerance=prepared.policy.audit_tolerance.absolute,
+            runtime_context_path=(context_ref.primary_path if context_ref is not None else None),
         )
     if prepared.spec.context.decision_level is DecisionLevel.STOCK_TARGET:
         portfolio_ref = prepared.spec.inputs.get("portfolio_state")

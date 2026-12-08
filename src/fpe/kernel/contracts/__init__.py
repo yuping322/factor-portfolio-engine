@@ -28,8 +28,10 @@ from fpe.kernel.contracts.restrictions import SymbolRestriction, TradingRestrict
 from fpe.kernel.contracts.risk import RiskModelSnapshot
 from fpe.kernel.contracts.strategy import (
     ApprovedBounds,
+    StrategyContextEntry,
     StrategyReleaseEntry,
     StrategyReleaseSet,
+    StrategyRuntimeContext,
     ThresholdCondition,
 )
 
@@ -54,11 +56,14 @@ __all__ = [
     "RunContext",
     "RunStatus",
     "Severity",
+    "StrategyContextEntry",
     "StrategyReleaseEntry",
     "StrategyReleaseSet",
+    "StrategyRuntimeContext",
     "SymbolCostParams",
     "SymbolRestriction",
     "ThresholdCondition",
     "TradingRestrictions",
     "ValidationResult",
 ]
+

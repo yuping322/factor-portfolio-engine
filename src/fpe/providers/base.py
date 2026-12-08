@@ -26,6 +26,7 @@ class InputKind(StrEnum):
     RISK_MODEL = "RISK_MODEL"  # P3
     COST_MODEL = "COST_MODEL"  # P3
     TRADING_RESTRICTIONS = "TRADING_RESTRICTIONS"  # P3
+    STRATEGY_RUNTIME_CONTEXT = "STRATEGY_RUNTIME_CONTEXT"  # Scheme A runtime applicability & degradation
 
 
 @dataclass(frozen=True)
