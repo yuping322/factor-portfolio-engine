@@ -115,6 +115,72 @@ def _solve_candidate(
     u_slice = slice(n_strategies + 1 + n_obs, n_strategies + 1 + n_obs + n_strategies)
     denominator = (1.0 - policy.cvar_alpha) * n_obs
 
+    if policy.solver.method == "CLARABEL":
+        import cvxpy as cp
+
+        q_var = cp.Variable(n_strategies, nonneg=True)
+        eta_var = cp.Variable()
+        z_var = cp.Variable(n_obs, nonneg=True)
+        u_var = cp.Variable(n_strategies, nonneg=True)
+        cvar_expr = eta_var + cp.sum(z_var) / denominator
+        obj_expr = (
+            -robust_mean @ q_var
+            + 0.5 * policy.risk_aversion * cp.quad_form(q_var, cp.psd_wrap(covariance))
+            + policy.tail_aversion * cvar_expr
+            + policy.weight_change_penalty * cp.sum(u_var)
+        )
+        cp_constraints: list[object] = [
+            q_var <= caps,
+            cp.sum(q_var) <= policy.max_total_allocation,
+            z_var + returns @ q_var + eta_var >= 0.0,
+            u_var >= q_var - current,
+            u_var >= -(q_var - current),
+        ]
+        for role, cap in sorted(policy.role_max_allocations.items()):
+            mask = np.asarray(
+                [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
+            )
+            cp_constraints.append(mask @ q_var <= cap)
+        for role, floor in sorted(policy.role_min_allocations.items()):
+            mask = np.asarray(
+                [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
+            )
+            cp_constraints.append(mask @ q_var >= floor)
+        prob = cp.Problem(cp.Minimize(obj_expr), cp_constraints)
+        tol = max(policy.solver.tolerance, 1e-9)
+        try:
+            prob.solve(
+                solver=cp.CLARABEL,
+                max_iter=policy.solver.max_iterations,
+                tol_gap_abs=tol,
+                tol_gap_rel=tol,
+                tol_feas=tol,
+                verbose=False,
+            )
+        except cp.error.SolverError as exc:
+            raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {exc}") from exc
+        if prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or q_var.value is None:
+            raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {prob.status}")
+        q = np.round(np.clip(np.asarray(q_var.value, dtype=float), 0.0, None), 12)
+        q[q < policy.selection_epsilon] = 0.0
+        portfolio_returns = returns @ q
+        return _CandidateResult(
+            included_ids=included_ids,
+            weights=q,
+            objective=float(prob.value),
+            solver_metadata={
+                "method": policy.solver.method,
+                "success": True,
+                "message": str(prob.status),
+                "iterations": int(getattr(prob.solver_stats, "num_iters", 0) or 0),
+                "function_evaluations": 0,
+            },
+            robust_mean=robust_mean,
+            covariance=covariance,
+            daily_returns=portfolio_returns,
+            daily_cvar=_empirical_cvar(portfolio_returns, policy.cvar_alpha),
+        )
+
     def cvar_from_x(x: np.ndarray) -> float:
         return float(x[eta_index] + x[z_slice].sum() / denominator)
 

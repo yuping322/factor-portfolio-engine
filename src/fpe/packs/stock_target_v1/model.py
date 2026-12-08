@@ -163,6 +163,9 @@ def _build_problem_data(
         quad_cost=quad_cost,
         max_total_allocation=max_total_allocation,
         max_turnover=restrictions.max_turnover,
+        max_sector_weight=policy.max_sector_weight,
+        max_sector_dev=policy.max_sector_deviation,
+        style_limit=policy.style_exposure_limit,
     )
 
 
@@ -197,6 +200,47 @@ def _self_audit(
     blocked_sells = np.where((~data.sell_allowed) & (sells > tolerance))[0]
     for index in blocked_sells:
         violations.append(f"SELL_NOT_ALLOWED:{data.symbols[index]}")
+
+    audit_extra: dict[str, object] = {}
+    if data.sector_matrix is not None:
+        sector_matrix = np.asarray(data.sector_matrix, dtype=float)
+        sector_weights = sector_matrix @ weights
+        names = data.sector_names or tuple(f"sector_{i}" for i in range(sector_matrix.shape[0]))
+        if sector_weights.size:
+            audit_extra["max_sector_weight_realized"] = float(np.max(sector_weights))
+        if data.max_sector_weight is not None:
+            sector_caps = np.broadcast_to(
+                np.asarray(data.max_sector_weight, dtype=float), sector_weights.shape
+            )
+            for idx in np.where(sector_weights > sector_caps + tolerance)[0]:
+                violations.append(f"SECTOR_CAP_EXCEEDED:{names[int(idx)]}")
+        if data.max_sector_dev is not None and data.benchmark_weights is not None:
+            sector_dev = np.abs(sector_matrix @ (weights - np.asarray(data.benchmark_weights, dtype=float)))
+            if sector_dev.size:
+                audit_extra["max_sector_deviation_realized"] = float(np.max(sector_dev))
+            dev_caps = np.broadcast_to(np.asarray(data.max_sector_dev, dtype=float), sector_dev.shape)
+            for idx in np.where(sector_dev > dev_caps + tolerance)[0]:
+                violations.append(f"SECTOR_DEV_EXCEEDED:{names[int(idx)]}")
+
+    if data.style_matrix is not None and data.style_limit is not None:
+        style_matrix = np.asarray(data.style_matrix, dtype=float)
+        style_names = data.style_names or tuple(f"style_{i}" for i in range(style_matrix.shape[1]))
+        if data.benchmark_weights is not None:
+            style_exp = style_matrix.T @ (weights - np.asarray(data.benchmark_weights, dtype=float))
+            effective_limits = np.broadcast_to(np.asarray(data.style_limit, dtype=float), style_exp.shape)
+        elif data.style_normalize_by_invested:
+            style_exp = style_matrix.T @ weights
+            effective_limits = (
+                np.broadcast_to(np.asarray(data.style_limit, dtype=float), style_exp.shape) * total
+            )
+        else:
+            style_exp = style_matrix.T @ weights
+            effective_limits = np.broadcast_to(np.asarray(data.style_limit, dtype=float), style_exp.shape)
+        if style_exp.size:
+            audit_extra["max_style_exposure_realized"] = float(np.max(np.abs(style_exp)))
+        for idx in np.where(np.abs(style_exp) > effective_limits + tolerance)[0]:
+            violations.append(f"STYLE_EXPOSURE_EXCEEDED:{style_names[int(idx)]}")
+
     if violations:
         raise AuditFailure(",".join(violations))
     return {
@@ -204,6 +248,7 @@ def _self_audit(
         "status": "PASS",
         "total_allocation": total,
         "total_turnover": float(turnover.sum()),
+        **audit_extra,
     }
 
 

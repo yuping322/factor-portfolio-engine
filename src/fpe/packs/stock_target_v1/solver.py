@@ -37,6 +37,26 @@ class StockTargetProblemData:
     quad_cost: np.ndarray
     max_total_allocation: float
     max_turnover: float
+    # Optional hard risk-envelope constraints (backward-compatible defaults):
+    # - sector_matrix: [n_sectors, n_symbols] membership matrix
+    # - max_sector_weight: scalar or [n_sectors] hard cap on sector_matrix @ x
+    # - max_sector_dev: scalar or [n_sectors] hard cap on |sector_matrix @ (x - b)|
+    # - style_matrix: [n_symbols, n_styles] Barra style exposure z-score matrix
+    # - style_limit: scalar or [n_styles] symmetric bound on style_matrix.T @ (x - b)
+    #   (or style_matrix.T @ x when benchmark_weights is None)
+    # - benchmark_weights: optional [n_symbols] benchmark vector b
+    # - style_normalize_by_invested: when True and benchmark_weights is None,
+    #   enforces |style_matrix.T @ x| <= style_limit * sum(x) (still linear in x)
+    #   so invested-book weighted-average z-scores also stay within +-style_limit.
+    sector_matrix: np.ndarray | None = None
+    sector_names: tuple[str, ...] | None = None
+    max_sector_weight: float | np.ndarray | None = None
+    max_sector_dev: float | np.ndarray | None = None
+    style_matrix: np.ndarray | None = None
+    style_names: tuple[str, ...] | None = None
+    style_limit: float | np.ndarray | None = None
+    benchmark_weights: np.ndarray | None = None
+    style_normalize_by_invested: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,14 +69,25 @@ class SolveOutcome:
     dual_values: Mapping[str, Any]
 
 
+def _broadcast_bound(bound: float | np.ndarray, size: int, name: str) -> np.ndarray:
+    arr = np.asarray(bound, dtype=float)
+    if arr.ndim == 0:
+        out = np.full(size, float(arr), dtype=float)
+    elif arr.shape == (size,):
+        out = arr.astype(float, copy=False)
+    else:
+        raise SolverFailure(f"{name} must be scalar or shape ({size},), got {arr.shape}")
+    if not np.isfinite(out).all() or np.any(out < 0.0):
+        raise SolverFailure(f"{name} must be finite and non-negative")
+    return out
+
+
 def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) -> SolveOutcome:
-    """Long-only MVP: x >= 0 throughout (no short positions). Gross exposure
-    therefore equals sum(x), so a single sum(x) <= max_total_allocation
-    constraint stands in for a general gross-exposure cap. See
-    implementation-plan.md W-P3-7 for the full target-state formulation this
-    is a first version of; short positions, sector/style/beta constraints
-    and lot-size rounding are explicitly out of scope for this MVP (the
-    latter is SAA's execution-projection responsibility per ADR-0001).
+    """Long-only stock-target convex QP: x >= 0 throughout (no short positions).
+    Gross exposure equals sum(x), so sum(x) <= max_total_allocation preserves
+    cash automatically when signals are sparse (never forcing full investment).
+    Optional hard constraints enforce industry/sector caps, sector benchmark
+    deviations, and Barra style exposure bounds when provided.
     """
     n = len(data.symbols)
     if n == 0:
@@ -89,7 +120,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         - policy.turnover_penalty * cp.sum(turnover)
     )
 
-    constraints = [
+    constraints: list[Any] = [
         x == data.current + u_plus - u_minus,
         cp.sum(x) <= data.max_total_allocation,
         x <= data.caps,
@@ -97,12 +128,84 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         cp.sum(turnover) <= data.max_turnover,
         turnover <= data.participation_cap,
     ]
+    named_extra_constraints: list[tuple[str, Any]] = []
+
     not_buy = np.where(~data.buy_allowed)[0]
     if not_buy.size:
         constraints.append(u_plus[not_buy] == 0)
     not_sell = np.where(~data.sell_allowed)[0]
     if not_sell.size:
         constraints.append(u_minus[not_sell] == 0)
+
+    benchmark: np.ndarray | None = None
+    if data.benchmark_weights is not None:
+        benchmark_arr = np.asarray(data.benchmark_weights, dtype=float)
+        if benchmark_arr.shape != (n,):
+            raise SolverFailure(
+                f"benchmark_weights shape {benchmark_arr.shape} does not match universe size {n}"
+            )
+        if not np.isfinite(benchmark_arr).all():
+            raise SolverFailure("benchmark_weights must be finite")
+        benchmark = benchmark_arr
+
+    effective_max_sector_weight = (
+        data.max_sector_weight if data.max_sector_weight is not None else policy.max_sector_weight
+    )
+    effective_max_sector_dev = (
+        data.max_sector_dev if data.max_sector_dev is not None else policy.max_sector_deviation
+    )
+    if data.sector_matrix is not None:
+        sector_matrix = np.asarray(data.sector_matrix, dtype=float)
+        if sector_matrix.ndim != 2 or sector_matrix.shape[1] != n:
+            raise SolverFailure(
+                f"sector_matrix must have shape (n_sectors, {n}), got {sector_matrix.shape}"
+            )
+        n_sectors = sector_matrix.shape[0]
+        if n_sectors > 0 and effective_max_sector_weight is not None:
+            sector_caps = _broadcast_bound(effective_max_sector_weight, n_sectors, "max_sector_weight")
+            c_sec_cap = sector_matrix @ x <= sector_caps
+            constraints.append(c_sec_cap)
+            named_extra_constraints.append(("sector_max_weight", c_sec_cap))
+        if n_sectors > 0 and effective_max_sector_dev is not None:
+            if benchmark is None:
+                raise SolverFailure("max_sector_dev constraint requires benchmark_weights")
+            sector_dev = _broadcast_bound(effective_max_sector_dev, n_sectors, "max_sector_dev")
+            active_sector = sector_matrix @ (x - benchmark)
+            c_sec_dev_hi = active_sector <= sector_dev
+            c_sec_dev_lo = active_sector >= -sector_dev
+            constraints.extend([c_sec_dev_hi, c_sec_dev_lo])
+            named_extra_constraints.extend(
+                [("sector_dev_upper", c_sec_dev_hi), ("sector_dev_lower", c_sec_dev_lo)]
+            )
+
+    effective_style_limit = (
+        data.style_limit if data.style_limit is not None else policy.style_exposure_limit
+    )
+    if data.style_matrix is not None and effective_style_limit is not None:
+        style_matrix = np.asarray(data.style_matrix, dtype=float)
+        if style_matrix.ndim != 2 or style_matrix.shape[0] != n:
+            raise SolverFailure(
+                f"style_matrix must have shape ({n}, n_styles), got {style_matrix.shape}"
+            )
+        n_styles = style_matrix.shape[1]
+        if n_styles > 0:
+            limits = _broadcast_bound(effective_style_limit, n_styles, "style_limit")
+            if benchmark is not None:
+                style_exp = style_matrix.T @ (x - benchmark)
+                c_style_hi = style_exp <= limits
+                c_style_lo = style_exp >= -limits
+            elif data.style_normalize_by_invested:
+                style_exp = style_matrix.T @ x
+                c_style_hi = style_exp <= limits * cp.sum(x)
+                c_style_lo = style_exp >= -limits * cp.sum(x)
+            else:
+                style_exp = style_matrix.T @ x
+                c_style_hi = style_exp <= limits
+                c_style_lo = style_exp >= -limits
+            constraints.extend([c_style_hi, c_style_lo])
+            named_extra_constraints.extend(
+                [("style_upper", c_style_hi), ("style_lower", c_style_lo)]
+            )
 
     problem = cp.Problem(objective, constraints)
     solver = _SOLVER_MAP.get(policy.solver.backend)
@@ -112,12 +215,16 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     solve_kwargs: dict[str, Any] = {
         "solver": solver,
         "max_iter": policy.solver.max_iterations,
-        "eps_abs": policy.solver.eps_abs,
-        "eps_rel": policy.solver.eps_rel,
         "verbose": False,
     }
     if policy.solver.backend == "OSQP":
+        solve_kwargs["eps_abs"] = policy.solver.eps_abs
+        solve_kwargs["eps_rel"] = policy.solver.eps_rel
         solve_kwargs["adaptive_rho"] = False
+    elif policy.solver.backend == "CLARABEL":
+        solve_kwargs["tol_gap_abs"] = policy.solver.eps_abs
+        solve_kwargs["tol_gap_rel"] = policy.solver.eps_rel
+        solve_kwargs["tol_feas"] = policy.solver.eps_abs
     try:
         problem.solve(**solve_kwargs)
     except cp.error.SolverError as exc:
@@ -128,18 +235,23 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     if x.value is None:
         raise SolverFailure("solver reported success but returned no solution")
 
+    dual_values: dict[str, Any] = {
+        constraint_name: constraint.dual_value
+        for constraint_name, constraint in zip(
+            ("current_link", "total_allocation", "caps", "sellable", "turnover", "participation"),
+            constraints[:6],
+        )
+        if constraint.dual_value is not None
+    }
+    for name, constraint in named_extra_constraints:
+        if constraint.dual_value is not None:
+            dual_values[name] = constraint.dual_value
+
     return SolveOutcome(
         weights=np.asarray(x.value, dtype=float),
         status=str(problem.status),
         objective_value=float(problem.value),
         solver_name=policy.solver.backend,
         iterations=getattr(problem.solver_stats, "num_iters", None),
-        dual_values={
-            constraint_name: constraint.dual_value
-            for constraint_name, constraint in zip(
-                ("current_link", "total_allocation", "caps", "sellable", "turnover", "participation"),
-                constraints[:6],
-            )
-            if constraint.dual_value is not None
-        },
+        dual_values=dual_values,
     )

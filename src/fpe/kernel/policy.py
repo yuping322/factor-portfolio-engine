@@ -347,8 +347,8 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
             "tolerance": float(solver_raw.get("tolerance", 1e-10)),
         },
     }
-    if normalized["solver"]["method"] != "SLSQP":
-        raise PolicyError("the MVP supports only the SLSQP solver adapter")
+    if normalized["solver"]["method"] not in {"SLSQP", "CLARABEL"}:
+        raise PolicyError("strategy_budget supports only SLSQP or CLARABEL solver adapters")
     return StrategyBudgetPolicy(
         schema_version="portfolio_policy/1.0",
         decision_level=decision_level,
@@ -428,6 +428,9 @@ class StockTargetPolicy:
     default_max_position_weight: float
     horizon_merge_mode: str
     dynamic_feedback_enabled: bool = False
+    max_sector_weight: float | None = None
+    max_sector_deviation: float | None = None
+    style_exposure_limit: float | None = None
     solver: StockTargetSolverPolicy = field(default_factory=StockTargetSolverPolicy)
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
     sha256: str = ""
@@ -473,6 +476,21 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
     if not 0.0 < default_max_position_weight <= 1.0:
         raise PolicyError("default_max_position_weight must be in (0, 1]")
 
+    raw_max_sector = constraints.get("max_sector_weight")
+    max_sector_weight = float(raw_max_sector) if raw_max_sector is not None else None
+    if max_sector_weight is not None and not 0.0 < max_sector_weight <= 1.0:
+        raise PolicyError("max_sector_weight must be in (0, 1]")
+
+    raw_max_sector_dev = constraints.get("max_sector_deviation")
+    max_sector_deviation = float(raw_max_sector_dev) if raw_max_sector_dev is not None else None
+    if max_sector_deviation is not None and not 0.0 <= max_sector_deviation <= 1.0:
+        raise PolicyError("max_sector_deviation must be in [0, 1]")
+
+    raw_style_limit = constraints.get("style_exposure_limit")
+    style_exposure_limit = float(raw_style_limit) if raw_style_limit is not None else None
+    if style_exposure_limit is not None and style_exposure_limit < 0.0:
+        raise PolicyError("style_exposure_limit must be non-negative")
+
     horizon_merge_mode = str(raw.get("horizon_merge_mode", "SELECT_NEAREST"))
     if horizon_merge_mode not in _ALLOWED_HORIZON_MERGE_MODES:
         raise PolicyError(f"unsupported horizon_merge_mode: {horizon_merge_mode}")
@@ -495,7 +513,7 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
         eps_rel=float(solver_raw.get("eps_rel", 1e-6)),
     )
 
-    normalized = {
+    normalized: dict[str, Any] = {
         "schema_version": "portfolio_policy/1.0",
         "decision_level": decision_level.value,
         "decision_horizon_days": decision_horizon_days,
@@ -514,6 +532,13 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
             "eps_rel": solver.eps_rel,
         },
     }
+    if max_sector_weight is not None:
+        normalized["max_sector_weight"] = max_sector_weight
+    if max_sector_deviation is not None:
+        normalized["max_sector_deviation"] = max_sector_deviation
+    if style_exposure_limit is not None:
+        normalized["style_exposure_limit"] = style_exposure_limit
+
     return StockTargetPolicy(
         schema_version="portfolio_policy/1.0",
         decision_level=decision_level,
@@ -526,6 +551,9 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
         default_max_position_weight=default_max_position_weight,
         horizon_merge_mode=horizon_merge_mode,
         dynamic_feedback_enabled=dynamic_feedback_enabled,
+        max_sector_weight=max_sector_weight,
+        max_sector_deviation=max_sector_deviation,
+        style_exposure_limit=style_exposure_limit,
         solver=solver,
         raw=normalized,
         sha256=sha256_json(normalized),
