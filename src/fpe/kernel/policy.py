@@ -267,6 +267,8 @@ class StrategyBudgetPolicy:
     max_family_combinations: int = 256
     max_versions_per_family: int = 4
     selection_epsilon: float = 1e-6
+    max_strategy_annual_vol_budget: float | None = None
+    max_strategy_risk_contribution: float | None = None
     solver: SolverPolicy = field(default_factory=SolverPolicy)
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
     sha256: str = ""
@@ -333,7 +335,21 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         if floor > role_caps.get(role, 1.0):
             raise PolicyError(f"role allocation floor exceeds cap for {role}")
 
-    normalized = {
+    raw_vol_budget = constraints.get("max_strategy_annual_vol_budget")
+    max_vol_budget: float | None = None
+    if raw_vol_budget is not None:
+        max_vol_budget = float(raw_vol_budget)
+        if not (0.0 < max_vol_budget <= 1.0):
+            raise PolicyError("max_strategy_annual_vol_budget must be in (0, 1]")
+
+    raw_rc_cap = constraints.get("max_strategy_risk_contribution")
+    max_rc_cap: float | None = None
+    if raw_rc_cap is not None:
+        max_rc_cap = float(raw_rc_cap)
+        if not (0.0 < max_rc_cap <= 1.0):
+            raise PolicyError("max_strategy_risk_contribution must be in (0, 1]")
+
+    normalized: dict[str, Any] = {
         "schema_version": "portfolio_policy/1.0",
         "decision_level": decision_level.value,
         "return_column": str(raw.get("return_column", "net_return")),
@@ -347,6 +363,10 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
             "tolerance": float(solver_raw.get("tolerance", 1e-10)),
         },
     }
+    if max_vol_budget is not None:
+        normalized["max_strategy_annual_vol_budget"] = max_vol_budget
+    if max_rc_cap is not None:
+        normalized["max_strategy_risk_contribution"] = max_rc_cap
     if normalized["solver"]["method"] not in {"SLSQP", "CLARABEL"}:
         raise PolicyError("strategy_budget supports only SLSQP or CLARABEL solver adapters")
     return StrategyBudgetPolicy(
@@ -369,6 +389,8 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         max_family_combinations=values["max_family_combinations"],
         max_versions_per_family=values["max_versions_per_family"],
         selection_epsilon=values["selection_epsilon"],
+        max_strategy_annual_vol_budget=max_vol_budget,
+        max_strategy_risk_contribution=max_rc_cap,
         solver=SolverPolicy(**normalized["solver"]),
         raw=normalized,
         sha256=sha256_json(normalized),

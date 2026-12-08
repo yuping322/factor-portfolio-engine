@@ -93,21 +93,59 @@ def _empirical_cvar(portfolio_returns: np.ndarray, alpha: float) -> float:
     return float(tail.mean()) if len(tail) else threshold
 
 
-def _solve_candidate(
+def _risk_contributions(weights: np.ndarray, covariance: np.ndarray) -> np.ndarray:
+    w = np.asarray(weights, dtype=float)
+    var = float(w @ covariance @ w)
+    if var <= 1e-18:
+        return np.zeros_like(w)
+    return (w * (covariance @ w)) / var
+
+
+def _volatility_tightened_caps(
+    caps: np.ndarray,
+    covariance: np.ndarray,
+    policy: StrategyBudgetPolicy,
+) -> np.ndarray:
+    if policy.max_strategy_annual_vol_budget is None:
+        return caps.copy()
+    ann_vol = np.sqrt(np.maximum(np.diag(covariance), 0.0) * float(policy.annualization))
+    vol_caps = np.where(ann_vol > 1e-12, policy.max_strategy_annual_vol_budget / ann_vol, caps)
+    return np.minimum(caps, np.maximum(vol_caps, 0.0))
+
+
+def _role_floors_feasible(
     dataset: StrategyDataset,
     included_ids: tuple[str, ...],
+    caps: np.ndarray,
+    policy: StrategyBudgetPolicy,
+) -> bool:
+    for role, floor in policy.role_min_allocations.items():
+        cap_sum = float(
+            sum(
+                caps[idx]
+                for idx, sid in enumerate(included_ids)
+                if role in dataset.metadata[sid].role.qualified_functions
+            )
+        )
+        if cap_sum + 1e-9 < floor:
+            return False
+    return True
+
+
+def _solve_once(
+    dataset: StrategyDataset,
+    included_ids: tuple[str, ...],
+    returns: np.ndarray,
+    robust_mean: np.ndarray,
+    covariance: np.ndarray,
+    current: np.ndarray,
+    caps: np.ndarray,
     policy: StrategyBudgetPolicy,
 ) -> _CandidateResult:
-    global_index = {sid: index for index, sid in enumerate(dataset.strategy_ids)}
-    columns = [global_index[sid] for sid in included_ids]
-    returns = np.asarray(dataset.returns[:, columns], dtype=float)
-    robust_mean, covariance = _risk_inputs(returns, policy)
     n_obs, n_strategies = returns.shape
-    current = np.asarray([dataset.metadata[sid].current_weight for sid in included_ids], dtype=float)
-    caps = np.asarray([dataset.metadata[sid].max_weight for sid in included_ids], dtype=float)
-    current = np.minimum(np.maximum(current, 0.0), caps)
-    if current.sum() > policy.max_total_allocation:
-        current *= policy.max_total_allocation / current.sum()
+    cur = np.minimum(np.maximum(current, 0.0), caps)
+    if cur.sum() > policy.max_total_allocation and cur.sum() > 0.0:
+        cur = cur * (policy.max_total_allocation / cur.sum())
 
     q_slice = slice(0, n_strategies)
     eta_index = n_strategies
@@ -133,8 +171,8 @@ def _solve_candidate(
             q_var <= caps,
             cp.sum(q_var) <= policy.max_total_allocation,
             z_var + returns @ q_var + eta_var >= 0.0,
-            u_var >= q_var - current,
-            u_var >= -(q_var - current),
+            u_var >= q_var - cur,
+            u_var >= -(q_var - cur),
         ]
         for role, cap in sorted(policy.role_max_allocations.items()):
             mask = np.asarray(
@@ -196,8 +234,8 @@ def _solve_candidate(
     constraints: list[dict[str, object]] = [
         {"type": "ineq", "fun": lambda x: policy.max_total_allocation - x[q_slice].sum()},
         {"type": "ineq", "fun": lambda x: x[z_slice] + returns @ x[q_slice] + x[eta_index]},
-        {"type": "ineq", "fun": lambda x: x[u_slice] - (x[q_slice] - current)},
-        {"type": "ineq", "fun": lambda x: x[u_slice] + (x[q_slice] - current)},
+        {"type": "ineq", "fun": lambda x: x[u_slice] - (x[q_slice] - cur)},
+        {"type": "ineq", "fun": lambda x: x[u_slice] + (x[q_slice] - cur)},
     ]
     for role, cap in sorted(policy.role_max_allocations.items()):
         mask = np.asarray(
@@ -212,10 +250,10 @@ def _solve_candidate(
             {"type": "ineq", "fun": lambda x, mask=mask, floor=floor: mask @ x[q_slice] - floor}
         )
 
-    initial_returns = returns @ current
+    initial_returns = returns @ cur
     initial_eta = float(np.quantile(-initial_returns, policy.cvar_alpha))
     initial_z = np.maximum(-initial_returns - initial_eta, 0.0)
-    initial = np.concatenate([current, [initial_eta], initial_z, np.zeros(n_strategies)])
+    initial = np.concatenate([cur, [initial_eta], initial_z, np.zeros(n_strategies)])
     bounds = (
         [(0.0, float(cap)) for cap in caps]
         + [(None, None)]
@@ -255,6 +293,66 @@ def _solve_candidate(
         daily_returns=portfolio_returns,
         daily_cvar=_empirical_cvar(portfolio_returns, policy.cvar_alpha),
     )
+
+
+def _solve_candidate(
+    dataset: StrategyDataset,
+    included_ids: tuple[str, ...],
+    policy: StrategyBudgetPolicy,
+) -> _CandidateResult:
+    global_index = {sid: index for index, sid in enumerate(dataset.strategy_ids)}
+    columns = [global_index[sid] for sid in included_ids]
+    returns = np.asarray(dataset.returns[:, columns], dtype=float)
+    robust_mean, covariance = _risk_inputs(returns, policy)
+    current = np.asarray([dataset.metadata[sid].current_weight for sid in included_ids], dtype=float)
+    base_caps = np.asarray([dataset.metadata[sid].max_weight for sid in included_ids], dtype=float)
+    working_caps = _volatility_tightened_caps(base_caps, covariance, policy)
+
+    result = _solve_once(dataset, included_ids, returns, robust_mean, covariance, current, working_caps, policy)
+    if policy.max_strategy_risk_contribution is None:
+        return result
+
+    rc_limit = float(policy.max_strategy_risk_contribution)
+    rc_iters = 0
+    for _ in range(40):
+        rc = _risk_contributions(result.weights, covariance)
+        max_rc = float(rc.max(initial=0.0))
+        if max_rc <= rc_limit + 1e-4:
+            break
+        rc_iters += 1
+        next_caps = working_caps.copy()
+        changed = False
+        for idx, rc_val in enumerate(rc):
+            if rc_val > rc_limit + 1e-4 and result.weights[idx] > policy.selection_epsilon:
+                # Damped monotone cap tightening (never relaxes approved caps)
+                ratio = max(rc_limit / float(rc_val), 0.05)
+                tightened = float(result.weights[idx]) * (ratio**0.85)
+                if tightened < next_caps[idx] - 1e-8:
+                    next_caps[idx] = max(0.0, tightened)
+                    changed = True
+        if not changed:
+            break
+        if not _role_floors_feasible(dataset, included_ids, next_caps, policy):
+            # Back off linearly until role floors remain feasible
+            feasible_caps = None
+            for alpha in (0.75, 0.5, 0.25, 0.1):
+                cand_caps = working_caps + alpha * (next_caps - working_caps)
+                if _role_floors_feasible(dataset, included_ids, cand_caps, policy):
+                    feasible_caps = cand_caps
+                    break
+            if feasible_caps is None:
+                break
+            next_caps = feasible_caps
+        working_caps = next_caps
+        result = _solve_once(dataset, included_ids, returns, robust_mean, covariance, current, working_caps, policy)
+
+    final_rc = _risk_contributions(result.weights, covariance)
+    meta = {
+        **result.solver_metadata,
+        "risk_cap_iterations": rc_iters,
+        "max_risk_contribution_shrunk": float(final_rc.max(initial=0.0)),
+    }
+    return replace(result, solver_metadata=meta)
 
 
 def _audit(
@@ -302,9 +400,33 @@ def _audit(
             family_positive[family] = family_positive.get(family, 0) + 1
     if any(count > 1 for count in family_positive.values()):
         violations.append("FAMILY_EXCLUSIVITY_VIOLATED")
+    risk_audit_extra: dict[str, object] = {}
+    if (
+        (policy.max_strategy_annual_vol_budget is not None or policy.max_strategy_risk_contribution is not None)
+        and len(included_ids) > 0
+        and float(weights.sum()) > policy.selection_epsilon
+    ):
+        global_index = {sid: idx for idx, sid in enumerate(dataset.strategy_ids)}
+        cols = [global_index[sid] for sid in included_ids]
+        sub_returns = np.asarray(dataset.returns[:, cols], dtype=float)
+        _, cov = _risk_inputs(sub_returns, policy)
+        if policy.max_strategy_annual_vol_budget is not None:
+            ann_vol = np.sqrt(np.maximum(np.diag(cov), 0.0) * float(policy.annualization))
+            for sid, weight, vol in zip(included_ids, weights, ann_vol, strict=True):
+                if weight * float(vol) > policy.max_strategy_annual_vol_budget + 1e-5:
+                    violations.append(f"VOL_BUDGET_EXCEEDED:{sid}")
+        rc = _risk_contributions(weights, cov)
+        rc_map = {sid: float(val) for sid, val in zip(included_ids, rc, strict=True)}
+        max_rc = float(rc.max(initial=0.0))
+        eff_n_risk = float(1.0 / float(np.sum(rc**2))) if float(np.sum(rc**2)) > 1e-12 else 0.0
+        risk_audit_extra = {
+            "strategy_risk_contributions": rc_map,
+            "max_risk_contribution_realized": max_rc,
+            "effective_risk_count": eff_n_risk,
+        }
     if violations:
         raise AuditFailure(",".join(violations))
-    return {
+    audit_payload: dict[str, object] = {
         "schema_version": "post_solve_audit/1.0",
         "status": "PASS",
         "hard_constraint_violations": [],
@@ -315,6 +437,8 @@ def _audit(
         "role_max_allocations": dict(policy.role_max_allocations),
         "family_positive_counts": family_positive,
     }
+    audit_payload.update(risk_audit_extra)
+    return audit_payload
 
 
 class StrategyBudgetModel:
