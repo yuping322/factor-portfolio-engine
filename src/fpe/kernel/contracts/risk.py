@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Mapping
 
 import numpy as np
 
@@ -23,6 +23,8 @@ class RiskModelSnapshot:
     factor_covariance: Any  # np.ndarray [n_factors, n_factors] (F)
     specific_variance: Any  # np.ndarray [n_symbols] (diag(D))
     covered_symbols: tuple[str, ...] = ()
+    factor_categories: tuple[str, ...] = ()
+    extensions: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None or self.known_at.tzinfo is None:

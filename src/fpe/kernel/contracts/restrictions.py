@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Mapping
+from typing import Any, Mapping
 
 from fpe.kernel.errors import ContractError
 
@@ -16,6 +16,10 @@ class SymbolRestriction:
     limit_up: bool = False
     limit_down: bool = False
     borrow_available_qty: float = 0.0
+    short_allowed: bool = False
+    borrow_rate_annual: float = 0.0
+    lot_size: float = 1.0
+    min_trade_notional: float = 0.0
 
     @property
     def buy_allowed(self) -> bool:
@@ -36,6 +40,8 @@ class TradingRestrictions:
     min_cash: float = 0.0
     max_turnover: float = 2.0
     max_participation_rate: float = 0.1
+    min_net: float = 0.0
+    extensions: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None or self.known_at.tzinfo is None:

@@ -44,6 +44,10 @@ class ExecutionEvent:
     price: float | None
     timestamp: datetime
     reason_code: str | None = None
+    account_id: str = "default"
+    arrival_price: float | None = None
+    fees: float = 0.0
+    currency: str = "CNY"
 
     def __post_init__(self) -> None:
         if self.timestamp.tzinfo is None:

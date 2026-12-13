@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Mapping
+from typing import Any, Mapping
 
 from fpe.kernel.errors import ContractError
 
@@ -13,14 +13,20 @@ class Holding:
     quantity: float
     sellable_quantity: float
     price: float
+    asset_class: str = "EQUITY"
+    currency: str = "CNY"
+    multiplier: float = 1.0
+    allow_short: bool = False
 
     def __post_init__(self) -> None:
-        if self.quantity < 0:
+        if not self.allow_short and self.quantity < 0:
             raise ContractError(f"Holding.quantity must be non-negative for {self.symbol}")
-        if not 0.0 <= self.sellable_quantity <= self.quantity + 1e-9:
+        if self.quantity >= 0 and not 0.0 <= self.sellable_quantity <= self.quantity + 1e-9:
             raise ContractError(f"Holding.sellable_quantity out of range for {self.symbol}")
         if self.price <= 0:
             raise ContractError(f"Holding.price must be positive for {self.symbol}")
+        if self.multiplier <= 0:
+            raise ContractError(f"Holding.multiplier must be positive for {self.symbol}")
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,9 @@ class PortfolioState:
     holdings: Mapping[str, Holding] = field(default_factory=dict)
     pending_orders: tuple[PendingOrder, ...] = ()
     mark_prices: Mapping[str, float] = field(default_factory=dict)
+    account_id: str = "default"
+    base_currency: str = "CNY"
+    extensions: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None or self.known_at.tzinfo is None:

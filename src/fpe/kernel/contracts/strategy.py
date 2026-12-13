@@ -27,6 +27,8 @@ class ApprovedBounds:
 
     max_portfolio_weight: float | None = None
     max_gross_capacity_cny: float | None = None
+    max_gross_capacity: float | None = None
+    base_currency: str = "CNY"
     max_adv_fraction: float | None = None
     min_applicability: float = 0.0
     max_applicability: float = 1.0

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import Any, Mapping
 
 from fpe.kernel.errors import ContractError
 
@@ -46,6 +47,14 @@ class AlphaRow:
     known_at: datetime
     valid_until: datetime | None = None
     raw_score: float | None = None
+    horizon_trading_days: float | None = None
+    extensions: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def effective_horizon_days(self) -> float:
+        if self.horizon_trading_days is not None:
+            return float(self.horizon_trading_days)
+        return float(self.horizon.trading_days)
 
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None or self.known_at.tzinfo is None:
@@ -66,3 +75,5 @@ class AlphaRow:
             raise ContractError("AlphaRow.decay_half_life_days must be positive")
         if self.max_position_weight < 0 or self.max_adv_fraction < 0:
             raise ContractError("AlphaRow capacity fields must be non-negative")
+        if self.horizon_trading_days is not None and self.horizon_trading_days <= 0:
+            raise ContractError("AlphaRow.horizon_trading_days must be positive")
