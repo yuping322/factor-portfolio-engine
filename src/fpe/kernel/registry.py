@@ -25,7 +25,7 @@ class CapabilityRegistry:
     def register(self, manifest: CapabilityManifest, factory: Callable[[], Any]) -> None:
         if self._frozen:
             raise RuntimeError("capability registry is frozen")
-        if not manifest.spi_version.startswith("1."):
+        if not manifest.spi_version.startswith(("1.", "2.")):
             raise ModelBlocked(f"unsupported SPI version: {manifest.spi_version}")
         key = (manifest.plugin_id, manifest.plugin_version)
         if key in self._items:
@@ -48,6 +48,18 @@ class CapabilityRegistry:
                 f"not {decision_level.value}"
             )
         return manifest, factory()
+
+    def load_entry_points(self, group: str = "models") -> int:
+        from fpe.spi.discovery import discover_plugins
+
+        loaded = 0
+        for _name, plugin_obj in sorted(discover_plugins(group).items()):
+            manifest, factory = plugin_obj() if callable(plugin_obj) else plugin_obj
+            key = (manifest.plugin_id, manifest.plugin_version)
+            if key not in self._items:
+                self.register(manifest, factory)
+                loaded += 1
+        return loaded
 
     def manifests(self) -> tuple[CapabilityManifest, ...]:
         return tuple(item[0] for item in sorted(self._items.values(), key=lambda item: item[0].plugin_id))

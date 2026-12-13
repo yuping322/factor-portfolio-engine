@@ -366,3 +366,49 @@ def test_empty_alpha_parquet_header_raises_data_blocked(tmp_path: Path) -> None:
             None,  # type: ignore[arg-type]
             None,
         )
+
+
+def test_execution_slippage_arrival_fallback_and_nan_guard() -> None:
+    from fpe.execution.slippage import compute_slippage
+    from fpe.kernel.contracts.execution import ExecutionEvent, ExecutionEventType
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
+    ev_fallback = ExecutionEvent(
+        event_id="e1",
+        order_id="o1",
+        portfolio_release_id="r1",
+        symbol="000001.SZ",
+        side="BUY",
+        event_type=ExecutionEventType.FILLED,
+        quantity=100.0,
+        price=10.1,
+        timestamp=now,
+        arrival_price=10.0,
+    )
+    ev_nan = ExecutionEvent(
+        event_id="e2",
+        order_id="o2",
+        portfolio_release_id="r1",
+        symbol="000002.SZ",
+        side="BUY",
+        event_type=ExecutionEventType.FILLED,
+        quantity=100.0,
+        price=20.0,
+        timestamp=now,
+    )
+    obs = compute_slippage((ev_fallback, ev_nan), {"000002.SZ": float("nan")})
+    assert len(obs) == 1
+    assert obs[0].symbol == "000001.SZ"
+    assert obs[0].slippage_bps == pytest.approx(100.0)
+
+
+def test_reconcile_layers_rejects_nan_weight() -> None:
+    from fpe.execution.reconciliation import reconcile_layers
+
+    with pytest.raises(ContractError, match="non-finite"):
+        reconcile_layers(
+            target={"A": 0.1},
+            feasible={"A": float("nan")},
+            filled={"A": 0.1},
+            actual={"A": 0.1},
+        )

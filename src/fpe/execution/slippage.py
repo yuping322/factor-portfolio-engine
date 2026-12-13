@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Mapping
 
@@ -29,7 +30,15 @@ def compute_slippage(
         if event.event_type not in (ExecutionEventType.FILLED, ExecutionEventType.PARTIALLY_FILLED):
             continue
         decision_price = decision_prices.get(event.symbol)
-        if decision_price is None or decision_price <= 0 or event.price is None:
+        if decision_price is None:
+            decision_price = event.arrival_price
+        if (
+            decision_price is None
+            or not math.isfinite(decision_price)
+            or decision_price <= 0
+            or event.price is None
+            or not math.isfinite(event.price)
+        ):
             continue
         if event.side == "BUY":
             slippage_bps = (event.price - decision_price) / decision_price * 1e4

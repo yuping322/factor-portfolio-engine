@@ -298,3 +298,15 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         iterations=getattr(problem.solver_stats, "num_iters", None),
         dual_values=dual_values,
     )
+
+
+class CvxpyStockTargetBackend:
+    """Reference SolverBackend SPI implementation wrapping solve_stock_target."""
+
+    backend_id = "fpe.solvers.cvxpy.stock_target"
+    supports_power_cone = True
+    supports_integer = False
+
+    def solve(self, problem: Any, config: StockTargetPolicy) -> SolveOutcome:
+        data = problem.data if hasattr(problem, "data") else problem
+        return solve_stock_target(data, config)

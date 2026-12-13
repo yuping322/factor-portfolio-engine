@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Mapping
 
 from fpe.kernel.contracts import Diagnostic
 from fpe.kernel.diagnostics import DiagnosticCode, DiagnosticSeverityOverrides, make_diagnostic
+from fpe.kernel.errors import ContractError
 
 _COMPONENT_ID = "execution.reconciliation"
 
@@ -51,6 +53,16 @@ def reconcile_layers(
         ("filled", "actual", filled, actual, actual_reasons),
     )
     divergences: list[LayerDivergence] = []
+    for layer_name, layer_map in (
+        ("target", target),
+        ("feasible", feasible),
+        ("filled", filled),
+        ("actual", actual),
+    ):
+        for symbol, weight in layer_map.items():
+            if not math.isfinite(weight):
+                raise ContractError(f"non-finite weight in reconciliation layer '{layer_name}' for {symbol}")
+
     for from_name, to_name, from_map, to_map, reasons in layer_pairs:
         for symbol in symbols:
             delta = to_map.get(symbol, 0.0) - from_map.get(symbol, 0.0)

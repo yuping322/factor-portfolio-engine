@@ -107,3 +107,16 @@ def resolve_provider(provider_id: str) -> InputProvider:
 
 def registered_provider_ids() -> tuple[str, ...]:
     return tuple(sorted(_PROVIDERS))
+
+
+def load_provider_entry_points() -> int:
+    """Discover and register external InputProvider plugins via fpe.providers entry_points."""
+    from fpe.spi.discovery import discover_plugins
+
+    loaded = 0
+    for _name, provider_obj in sorted(discover_plugins("providers").items()):
+        provider = provider_obj() if callable(provider_obj) and not isinstance(provider_obj, InputProvider) else provider_obj
+        if provider.provider_id not in _PROVIDERS:
+            register_provider(provider)
+            loaded += 1
+    return loaded

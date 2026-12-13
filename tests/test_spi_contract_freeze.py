@@ -422,3 +422,72 @@ extensions:
     ).to_parquet(alpha_pq)
     rows = load_alpha_rows(alpha_pq, known_at_cutoff=now)
     assert rows[0].effective_horizon_days == 3.5
+
+
+def test_phase2_spi_registry_v2_and_cvxpy_backend() -> None:
+    from fpe.kernel.contracts import DecisionLevel
+    from fpe.kernel.policy import StockTargetPolicy, StockTargetSolverPolicy
+    from fpe.kernel.registry import CapabilityManifest, CapabilityRegistry
+    from fpe.kernel.solver_tuning import recommended_solver_config
+    from fpe.packs.stock_target_v1.solver import (
+        CvxpyStockTargetBackend,
+        StockTargetProblemData,
+    )
+    from fpe.spi import CanonicalProblem, SolverBackend
+
+    reg = CapabilityRegistry()
+    m = CapabilityManifest(
+        plugin_id="ext.demo.model",
+        plugin_version="2.0.0",
+        spi_version="2.0",
+        capability="stock_target",
+        deterministic=True,
+        decision_level=DecisionLevel.STOCK_TARGET,
+    )
+    reg.register(m, lambda: object())
+    assert reg.resolve(DecisionLevel.STOCK_TARGET, "ext.demo.model", "2.0.0")[0] == m
+    assert reg.load_entry_points("models") == 0
+
+    backend = CvxpyStockTargetBackend()
+    assert isinstance(backend, SolverBackend)
+    prob = CanonicalProblem(
+        problem_id="p1",
+        problem_type="stock_target_qp",
+        data=StockTargetProblemData(
+            symbols=tuple(f"S{i}" for i in range(5)),
+            alpha=np.full(5, 0.01),
+            composite_variance=np.full(5, 0.0004),
+            current=np.zeros(5),
+            sellable=np.zeros(5),
+            caps=np.full(5, 0.5),
+            participation_cap=np.full(5, 0.5),
+            buy_allowed=np.ones(5, dtype=bool),
+            sell_allowed=np.ones(5, dtype=bool),
+            exposures=np.zeros((5, 2)),
+            factor_covariance=np.eye(2) * 0.01,
+            specific_variance=np.full(5, 0.04),
+            linear_cost=np.full(5, 0.0005),
+            sell_tax=0.001,
+            quad_cost=np.full(5, 0.0002),
+            max_total_allocation=1.0,
+            max_turnover=1.0,
+        ),
+    )
+    policy = StockTargetPolicy(
+        schema_version="stock_target_policy/1.0",
+        decision_level=DecisionLevel.STOCK_TARGET,
+        decision_horizon_days=5,
+        risk_aversion=1.0,
+        uncertainty_penalty=1.0,
+        turnover_penalty=0.0,
+        correlation_inflation=1.0,
+        min_cash=0.0,
+        default_max_position_weight=0.5,
+        horizon_merge_mode="single",
+        solver=StockTargetSolverPolicy(backend="CLARABEL", max_iterations=200),
+    )
+    res = backend.solve(prob, policy)
+    assert res.status in ("optimal", "optimal_inaccurate")
+
+    assert recommended_solver_config(100)["backend"] == "OSQP"
+    assert recommended_solver_config(1000)["backend"] == "CLARABEL"
