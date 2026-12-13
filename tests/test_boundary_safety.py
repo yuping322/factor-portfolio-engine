@@ -145,3 +145,175 @@ def test_contradictory_sector_bounds_fails_cleanly() -> None:
     d["max_sector_dev"] = 0.10
     with pytest.raises(SolverFailure, match="infeasible"):
         solve_stock_target(StockTargetProblemData(**d), _make_policy())
+
+
+def test_solver_rejects_nan_in_sector_and_style_matrices() -> None:
+    d_sec = _make_base_data(n=10, k=3)
+    sec = np.zeros((2, 10))
+    sec[0, 0] = np.nan
+    d_sec["sector_matrix"] = sec
+    with pytest.raises(SolverFailure, match="non-finite"):
+        solve_stock_target(StockTargetProblemData(**d_sec), _make_policy())
+
+    d_sty = _make_base_data(n=10, k=3)
+    sty = np.zeros((10, 2))
+    sty[1, 0] = np.inf
+    d_sty["style_matrix"] = sty
+    d_sty["style_limit"] = 0.5
+    with pytest.raises(SolverFailure, match="non-finite"):
+        solve_stock_target(StockTargetProblemData(**d_sty), _make_policy())
+
+
+def test_portfolio_multiplier_and_short_weights() -> None:
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
+    h_long = Holding(
+        symbol="IF2606",
+        quantity=2.0,
+        sellable_quantity=1.0,
+        price=4000.0,
+        asset_class="FUTURES",
+        multiplier=300.0,
+    )
+    h_short = Holding(
+        symbol="IC2606",
+        quantity=-1.0,
+        sellable_quantity=0.0,
+        price=5000.0,
+        asset_class="FUTURES",
+        multiplier=200.0,
+        allow_short=True,
+    )
+    ps = PortfolioState(
+        as_of=now,
+        known_at=now,
+        nav=10_000_000.0,
+        cash=8_000_000.0,
+        holdings={"IF2606": h_long, "IC2606": h_short},
+        pending_orders=(PendingOrder(symbol="IF2606", side="BUY", remaining_quantity=1.0),),
+    )
+    assert ps.actual_weight("IF2606") == pytest.approx(2.0 * 4000.0 * 300.0 / 10_000_000.0)
+    assert ps.sellable_weight("IF2606") == pytest.approx(1.0 * 4000.0 * 300.0 / 10_000_000.0)
+    assert ps.frozen_weight("IF2606") == pytest.approx(1.0 * 4000.0 * 300.0 / 10_000_000.0)
+    assert ps.effective_weight("IF2606") == pytest.approx(3.0 * 4000.0 * 300.0 / 10_000_000.0)
+    assert ps.actual_weight("IC2606") == pytest.approx(-1.0 * 5000.0 * 200.0 / 10_000_000.0)
+
+
+def test_pending_orders_multi_order_vwap_valuation() -> None:
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
+    ps = PortfolioState(
+        as_of=now,
+        known_at=now,
+        nav=100_000.0,
+        cash=100_000.0,
+        holdings={},
+        pending_orders=(
+            PendingOrder(symbol="000001.SZ", side="BUY", remaining_quantity=100.0, reference_price=10.0),
+            PendingOrder(symbol="000001.SZ", side="BUY", remaining_quantity=300.0, reference_price=14.0),
+        ),
+    )
+    # VWAP = (100*10 + 300*14) / 400 = 13.0; total qty = 400 => notional = 5200 => weight = 0.052
+    assert ps.effective_weight("000001.SZ") == pytest.approx(0.052)
+
+
+def test_contracts_reject_nan_inf_and_invalid_v2_bounds() -> None:
+    from fpe.kernel.contracts.alpha import AlphaRow, Horizon
+    from fpe.kernel.contracts.cost import CostModelSnapshot, SymbolCostParams
+    from fpe.kernel.contracts.execution import ExecutionEvent, ExecutionEventType
+    from fpe.kernel.contracts.restrictions import SymbolRestriction, TradingRestrictions
+    from fpe.kernel.contracts.risk import RiskModelSnapshot
+    from fpe.kernel.contracts.strategy import ApprovedBounds, ThresholdCondition
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
+    with pytest.raises(ContractError):
+        Holding(symbol="A", quantity=10.0, sellable_quantity=10.0, price=float("nan"))
+    with pytest.raises(ContractError):
+        Holding(symbol="A", quantity=10.0, sellable_quantity=10.0, price=10.0, multiplier=float("inf"))
+    with pytest.raises(ContractError):
+        PendingOrder(symbol="A", side="BUY", remaining_quantity=float("nan"))
+    with pytest.raises(ContractError):
+        PortfolioState(as_of=now, known_at=now, nav=float("nan"), cash=0.0)
+    with pytest.raises(ContractError):
+        PortfolioState(as_of=now, known_at=now, nav=100.0, cash=0.0, mark_prices={"A": float("nan")})
+    with pytest.raises(ContractError):
+        PortfolioState(as_of=now, known_at=now, nav=100.0, cash=0.0, mark_prices={"A": -1.0})
+    with pytest.raises(ContractError):
+        ApprovedBounds(max_gross_capacity=-10.0)
+    with pytest.raises(ContractError):
+        ApprovedBounds(max_gross_capacity=float("nan"))
+    with pytest.raises(ContractError):
+        ThresholdCondition(metric="dd", operator="gt", threshold=float("nan"), action="ZERO")
+    with pytest.raises(ContractError):
+        SymbolRestriction(symbol="A", lot_size=0.0)
+    with pytest.raises(ContractError):
+        SymbolRestriction(symbol="A", borrow_rate_annual=-0.01)
+    with pytest.raises(ContractError):
+        SymbolRestriction(symbol="A", lot_size=float("nan"))
+    with pytest.raises(ContractError):
+        TradingRestrictions(as_of=now, known_at=now, max_gross=float("inf"))
+    with pytest.raises(ContractError):
+        SymbolCostParams(spread_bps=float("nan"), impact_coefficient=0.1, daily_volatility=0.02, adv_currency=1e6)
+    with pytest.raises(ContractError):
+        CostModelSnapshot(as_of=now, known_at=now, commission_rate=float("nan"), sell_tax_rate=0.0)
+    with pytest.raises(ContractError):
+        AlphaRow(
+            strategy_id="s1",
+            strategy_version="1.0",
+            model_sha256="abc",
+            symbol="A",
+            horizon=Horizon.D5,
+            expected_return=float("nan"),
+            forecast_std=0.01,
+            confidence=0.5,
+            decay_half_life_days=5.0,
+            max_position_weight=0.1,
+            max_adv_fraction=0.1,
+            as_of=now,
+            known_at=now,
+        )
+    with pytest.raises(ContractError):
+        RiskModelSnapshot(
+            as_of=now,
+            known_at=now,
+            symbols=("A", "B"),
+            factor_names=("f1", "f2"),
+            factor_categories=("style",),
+            exposures=np.zeros((2, 2)),
+            factor_covariance=np.eye(2),
+            specific_variance=np.array([0.01, 0.01]),
+        )
+    with pytest.raises(ContractError):
+        RiskModelSnapshot(
+            as_of=now,
+            known_at=now,
+            symbols=("A", "B"),
+            factor_names=("f1",),
+            exposures=np.array([[np.nan], [0.0]]),
+            factor_covariance=np.eye(1),
+            specific_variance=np.array([0.01, 0.01]),
+        )
+    with pytest.raises(ContractError):
+        ExecutionEvent(
+            event_id="e1",
+            order_id="o1",
+            portfolio_release_id="r1",
+            symbol="A",
+            side="BUY",
+            event_type=ExecutionEventType.FILLED,
+            quantity=10.0,
+            price=10.0,
+            timestamp=now,
+            arrival_price=-1.0,
+        )
+    with pytest.raises(ContractError):
+        ExecutionEvent(
+            event_id="e1",
+            order_id="o1",
+            portfolio_release_id="r1",
+            symbol="A",
+            side="BUY",
+            event_type=ExecutionEventType.FILLED,
+            quantity=10.0,
+            price=10.0,
+            timestamp=now,
+            fees=-5.0,
+        )

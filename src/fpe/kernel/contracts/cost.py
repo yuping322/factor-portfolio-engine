@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping
@@ -18,6 +19,17 @@ class SymbolCostParams:
     min_commission: float = 0.0
 
     def __post_init__(self) -> None:
+        for fname, val in (
+            ("spread_bps", self.spread_bps),
+            ("impact_coefficient", self.impact_coefficient),
+            ("daily_volatility", self.daily_volatility),
+            ("adv_currency", self.adv_currency),
+            ("impact_exponent", self.impact_exponent),
+            ("borrow_rate_bps", self.borrow_rate_bps),
+            ("min_commission", self.min_commission),
+        ):
+            if not math.isfinite(val):
+                raise ContractError(f"SymbolCostParams.{fname} must be finite")
         if (
             self.spread_bps < 0
             or self.impact_coefficient < 0
@@ -50,8 +62,13 @@ class CostModelSnapshot:
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None or self.known_at.tzinfo is None:
             raise ContractError("CostModelSnapshot.as_of and known_at must include a timezone")
-        if self.commission_rate < 0 or self.sell_tax_rate < 0 or self.buy_tax_rate < 0:
-            raise ContractError("commission_rate and tax rates must be non-negative")
+        for fname, val in (
+            ("commission_rate", self.commission_rate),
+            ("sell_tax_rate", self.sell_tax_rate),
+            ("buy_tax_rate", self.buy_tax_rate),
+        ):
+            if not math.isfinite(val) or val < 0:
+                raise ContractError(f"CostModelSnapshot.{fname} must be finite and non-negative")
 
     def params_for(self, symbol: str) -> SymbolCostParams:
         params = self.per_symbol.get(symbol, self.default_params)

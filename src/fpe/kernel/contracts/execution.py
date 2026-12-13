@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -54,11 +55,19 @@ class ExecutionEvent:
             raise ContractError("ExecutionEvent.timestamp must include a timezone")
         if self.side not in ("BUY", "SELL"):
             raise ContractError(f"ExecutionEvent.side must be BUY or SELL, got {self.side}")
-        if self.quantity < 0:
-            raise ContractError("ExecutionEvent.quantity must be non-negative")
+        if not math.isfinite(self.quantity) or self.quantity < 0:
+            raise ContractError("ExecutionEvent.quantity must be finite and non-negative")
+        if self.price is not None and not math.isfinite(self.price):
+            raise ContractError("ExecutionEvent.price must be finite when provided")
         if self.event_type in (ExecutionEventType.FILLED, ExecutionEventType.PARTIALLY_FILLED):
             if self.price is None or self.price <= 0:
                 raise ContractError(f"{self.event_type.value} events require a positive price")
+        if self.arrival_price is not None and (
+            not math.isfinite(self.arrival_price) or self.arrival_price <= 0
+        ):
+            raise ContractError("ExecutionEvent.arrival_price must be finite and positive when provided")
+        if not math.isfinite(self.fees) or self.fees < 0:
+            raise ContractError("ExecutionEvent.fees must be finite and non-negative")
 
 
 @dataclass(frozen=True)

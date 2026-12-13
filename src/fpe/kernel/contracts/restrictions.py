@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping
@@ -20,6 +21,20 @@ class SymbolRestriction:
     borrow_rate_annual: float = 0.0
     lot_size: float = 1.0
     min_trade_notional: float = 0.0
+
+    def __post_init__(self) -> None:
+        for fname, val in (
+            ("borrow_available_qty", self.borrow_available_qty),
+            ("borrow_rate_annual", self.borrow_rate_annual),
+            ("lot_size", self.lot_size),
+            ("min_trade_notional", self.min_trade_notional),
+        ):
+            if not math.isfinite(val):
+                raise ContractError(f"SymbolRestriction.{fname} must be finite for {self.symbol}")
+        if self.borrow_available_qty < 0 or self.borrow_rate_annual < 0 or self.min_trade_notional < 0:
+            raise ContractError(f"restriction numeric bounds must be non-negative for {self.symbol}")
+        if self.lot_size <= 0:
+            raise ContractError(f"SymbolRestriction.lot_size must be positive for {self.symbol}")
 
     @property
     def buy_allowed(self) -> bool:
@@ -46,6 +61,8 @@ class TradingRestrictions:
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None or self.known_at.tzinfo is None:
             raise ContractError("TradingRestrictions.as_of and known_at must include a timezone")
+        if not math.isfinite(self.min_net):
+            raise ContractError("TradingRestrictions.min_net must be finite")
         for name, value in (
             ("max_gross", self.max_gross),
             ("max_net", self.max_net),
@@ -53,8 +70,8 @@ class TradingRestrictions:
             ("max_turnover", self.max_turnover),
             ("max_participation_rate", self.max_participation_rate),
         ):
-            if value < 0:
-                raise ContractError(f"TradingRestrictions.{name} must be non-negative")
+            if not math.isfinite(value) or value < 0:
+                raise ContractError(f"TradingRestrictions.{name} must be finite and non-negative")
 
     def for_symbol(self, symbol: str) -> SymbolRestriction:
         return self.per_symbol.get(symbol, SymbolRestriction(symbol=symbol))

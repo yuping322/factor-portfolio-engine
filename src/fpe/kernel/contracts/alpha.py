@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -61,6 +62,18 @@ class AlphaRow:
             raise ContractError("AlphaRow.as_of and known_at must include a timezone")
         if self.valid_until is not None and self.valid_until.tzinfo is None:
             raise ContractError("AlphaRow.valid_until must include a timezone")
+        for fname, val in (
+            ("expected_return", self.expected_return),
+            ("forecast_std", self.forecast_std),
+            ("confidence", self.confidence),
+            ("decay_half_life_days", self.decay_half_life_days),
+            ("max_position_weight", self.max_position_weight),
+            ("max_adv_fraction", self.max_adv_fraction),
+        ):
+            if not math.isfinite(val):
+                raise ContractError(f"AlphaRow.{fname} must be finite")
+        if self.horizon_trading_days is not None and not math.isfinite(self.horizon_trading_days):
+            raise ContractError("AlphaRow.horizon_trading_days must be finite")
         if abs(self.expected_return) > _MAX_PLAUSIBLE_HORIZON_RETURN:
             raise ContractError(
                 f"implausible expected_return for {self.strategy_id}/{self.symbol}/{self.horizon.value}: "

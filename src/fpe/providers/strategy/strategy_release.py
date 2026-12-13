@@ -48,8 +48,8 @@ def _parse_conditions(raw: Any, field_name: str) -> tuple[ThresholdCondition, ..
 
 def load_strategy_release_set(path: Path) -> StrategyReleaseSet:
     raw = load_yaml_mapping(path)
-    if raw.get("schema_version") != "strategy_release/1.0":
-        raise ContractError("strategy release must use strategy_release/1.0")
+    if raw.get("schema_version") not in ("strategy_release/1.0", "strategy_release/2.0"):
+        raise ContractError("strategy release must use strategy_release/1.0 or strategy_release/2.0")
     known_at = _parse_datetime(raw.get("known_at"), "strategy_release.known_at")
     entries: dict[str, StrategyReleaseEntry] = {}
     for item in raw.get("releases") or []:
@@ -79,6 +79,12 @@ def load_strategy_release_set(path: Path) -> StrategyReleaseSet:
                     if bounds_raw.get("max_gross_capacity_cny") is not None
                     else None
                 ),
+                max_gross_capacity=(
+                    float(bounds_raw["max_gross_capacity"])
+                    if bounds_raw.get("max_gross_capacity") is not None
+                    else None
+                ),
+                base_currency=str(bounds_raw.get("base_currency", "CNY")),
                 max_adv_fraction=(
                     float(bounds_raw["max_adv_fraction"])
                     if bounds_raw.get("max_adv_fraction") is not None
@@ -96,7 +102,7 @@ def load_strategy_release_set(path: Path) -> StrategyReleaseSet:
             evidence_refs=tuple(str(e) for e in item.get("evidence_refs", [])),
         )
     return StrategyReleaseSet(
-        schema_version="strategy_release/1.0",
+        schema_version=str(raw.get("schema_version")),
         source_id=str(raw.get("source_id", "")),
         source_version=str(raw.get("source_version", "")),
         known_at=known_at,
@@ -112,9 +118,12 @@ class StrategyReleaseProvider:
     def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
         path = ref.primary_path
         raw = load_yaml_mapping(path)
+        schema_version = raw.get("schema_version")
+        if schema_version not in ("strategy_release/1.0", "strategy_release/2.0"):
+            raise ContractError("strategy release must use strategy_release/1.0 or strategy_release/2.0")
         known_at = _parse_datetime(raw.get("known_at"), "strategy_release.known_at")
         return SnapshotHeader(
-            schema_version="strategy_release/1.0",
+            schema_version=str(schema_version),
             source_id=str(raw.get("source_id", f"strategy_release:{ref.name}")),
             source_version=str(raw.get("source_version", "1.0")),
             as_of=known_at,

@@ -42,8 +42,18 @@ class RiskModelSnapshot:
             raise ContractError(f"factor_covariance must be ({n_factors}, {n_factors})")
         if specific_variance.shape != (n_symbols,):
             raise ContractError(f"specific_variance must have shape ({n_symbols},)")
+        if not np.isfinite(exposures).all():
+            raise ContractError("exposures must contain only finite values")
+        if not np.isfinite(factor_covariance).all():
+            raise ContractError("factor_covariance must contain only finite values")
+        if not np.isfinite(specific_variance).all():
+            raise ContractError("specific_variance must contain only finite values")
         if np.any(specific_variance < 0):
             raise ContractError("specific_variance must be non-negative")
+        if self.factor_categories and len(self.factor_categories) != n_factors:
+            raise ContractError(
+                f"factor_categories length {len(self.factor_categories)} must match factor_names ({n_factors})"
+            )
 
     @property
     def coverage_ratio(self) -> float:

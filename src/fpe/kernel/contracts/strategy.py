@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping
@@ -34,15 +35,20 @@ class ApprovedBounds:
     max_applicability: float = 1.0
 
     def __post_init__(self) -> None:
-        if not 0.0 <= self.min_applicability <= self.max_applicability <= 1.0:
-            raise ContractError("approved_bounds requires 0 <= min_applicability <= max_applicability <= 1")
+        if not (
+            math.isfinite(self.min_applicability)
+            and math.isfinite(self.max_applicability)
+            and 0.0 <= self.min_applicability <= self.max_applicability <= 1.0
+        ):
+            raise ContractError("approved_bounds requires finite 0 <= min_applicability <= max_applicability <= 1")
         for name, value in (
             ("max_portfolio_weight", self.max_portfolio_weight),
             ("max_gross_capacity_cny", self.max_gross_capacity_cny),
+            ("max_gross_capacity", self.max_gross_capacity),
             ("max_adv_fraction", self.max_adv_fraction),
         ):
-            if value is not None and value < 0:
-                raise ContractError(f"approved_bounds.{name} must be non-negative")
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise ContractError(f"approved_bounds.{name} must be finite and non-negative")
 
     def clamp_applicability(self, value: float) -> float:
         return min(max(value, self.min_applicability), self.max_applicability)
@@ -65,6 +71,8 @@ class ThresholdCondition:
             raise ContractError(f"unsupported condition operator: {self.operator}")
         if self.action not in _ALLOWED_CONDITION_ACTIONS:
             raise ContractError(f"unsupported condition action: {self.action}")
+        if not math.isfinite(self.threshold):
+            raise ContractError("ThresholdCondition.threshold must be finite")
 
     def triggered(self, observed: float) -> bool:
         if self.operator == "lt":

@@ -181,6 +181,8 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     )
     if data.sector_matrix is not None:
         sector_matrix = np.asarray(data.sector_matrix, dtype=float)
+        if not np.isfinite(sector_matrix).all():
+            raise SolverFailure("non-finite value (NaN/Inf) in problem data 'sector_matrix'")
         if sector_matrix.ndim != 2 or sector_matrix.shape[1] != n:
             raise SolverFailure(
                 f"sector_matrix must have shape (n_sectors, {n}), got {sector_matrix.shape}"
@@ -208,6 +210,8 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     )
     if data.style_matrix is not None and effective_style_limit is not None:
         style_matrix = np.asarray(data.style_matrix, dtype=float)
+        if not np.isfinite(style_matrix).all():
+            raise SolverFailure("non-finite value (NaN/Inf) in problem data 'style_matrix'")
         if style_matrix.ndim != 2 or style_matrix.shape[0] != n:
             raise SolverFailure(
                 f"style_matrix must have shape ({n}, n_styles), got {style_matrix.shape}"
