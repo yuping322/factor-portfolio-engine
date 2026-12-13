@@ -93,6 +93,31 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     if n == 0:
         raise SolverFailure("stock target problem has no symbols in its universe")
 
+    for arr_name, arr_val in (
+        ("alpha", data.alpha),
+        ("composite_variance", data.composite_variance),
+        ("current", data.current),
+        ("sellable", data.sellable),
+        ("caps", data.caps),
+        ("participation_cap", data.participation_cap),
+        ("exposures", data.exposures),
+        ("factor_covariance", data.factor_covariance),
+        ("specific_variance", data.specific_variance),
+        ("linear_cost", data.linear_cost),
+        ("quad_cost", data.quad_cost),
+    ):
+        arr = np.asarray(arr_val, dtype=float)
+        if not np.isfinite(arr).all():
+            raise SolverFailure(f"non-finite value (NaN/Inf) in problem data '{arr_name}'")
+
+    for scalar_name, scalar_val in (
+        ("sell_tax", data.sell_tax),
+        ("max_total_allocation", data.max_total_allocation),
+        ("max_turnover", data.max_turnover),
+    ):
+        if not np.isfinite(float(scalar_val)):
+            raise SolverFailure(f"non-finite scalar in problem data '{scalar_name}'")
+
     factor_covariance = project_psd(np.asarray(data.factor_covariance, dtype=float))
 
     x = cp.Variable(n, nonneg=True)
@@ -227,7 +252,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         solve_kwargs["tol_feas"] = policy.solver.eps_abs
     try:
         problem.solve(**solve_kwargs)
-    except cp.error.SolverError as exc:
+    except (cp.error.SolverError, ValueError) as exc:
         raise SolverFailure(f"CVXPY solver raised: {exc}") from exc
 
     if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):

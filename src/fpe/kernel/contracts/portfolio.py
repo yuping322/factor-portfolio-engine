@@ -28,12 +28,16 @@ class PendingOrder:
     symbol: str
     side: str
     remaining_quantity: float
+    order_id: str | None = None
+    reference_price: float | None = None
 
     def __post_init__(self) -> None:
         if self.side not in ("BUY", "SELL"):
             raise ContractError(f"PendingOrder.side must be BUY or SELL, got {self.side}")
         if self.remaining_quantity <= 0:
             raise ContractError("PendingOrder.remaining_quantity must be positive")
+        if self.reference_price is not None and self.reference_price <= 0:
+            raise ContractError("PendingOrder.reference_price must be positive")
 
     @property
     def signed_quantity(self) -> float:
@@ -48,6 +52,7 @@ class PortfolioState:
     cash: float
     holdings: Mapping[str, Holding] = field(default_factory=dict)
     pending_orders: tuple[PendingOrder, ...] = ()
+    mark_prices: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.as_of.tzinfo is None or self.known_at.tzinfo is None:
@@ -73,13 +78,20 @@ class PortfolioState:
         already claiming that exposure, and treating it as absent would
         double the position once it fills (implementation-plan.md W-P3-1)."""
         holding = self.holdings.get(symbol)
-        price = holding.price if holding is not None else None
+        price = holding.price if holding is not None else self.mark_prices.get(symbol)
+        if price is None:
+            for order in self.pending_orders:
+                if order.symbol == symbol and order.reference_price is not None:
+                    price = order.reference_price
+                    break
         quantity = holding.quantity if holding is not None else 0.0
         pending = self._pending_net_quantity(symbol)
         if price is None:
             if pending == 0.0:
                 return 0.0
             raise ContractError(f"pending orders exist for {symbol} with no price to value them")
+        if price <= 0:
+            raise ContractError(f"valuation price must be positive for {symbol}")
         return (quantity + pending) * price / self.nav
 
     def sellable_weight(self, symbol: str) -> float:
