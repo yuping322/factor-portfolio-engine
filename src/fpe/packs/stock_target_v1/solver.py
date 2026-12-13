@@ -118,14 +118,28 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         if not np.isfinite(float(scalar_val)):
             raise SolverFailure(f"non-finite scalar in problem data '{scalar_name}'")
 
-    factor_covariance = project_psd(np.asarray(data.factor_covariance, dtype=float))
+    for nonneg_name, nonneg_val in (
+        ("specific_variance", data.specific_variance),
+        ("quad_cost", data.quad_cost),
+        ("composite_variance", data.composite_variance),
+        ("linear_cost", data.linear_cost),
+    ):
+        if np.any(np.asarray(nonneg_val, dtype=float) < 0.0):
+            raise SolverFailure(f"negative value in problem data '{nonneg_name}'")
+
+    exposures_arr = np.asarray(data.exposures, dtype=float)
+    n_factors = exposures_arr.shape[1] if exposures_arr.ndim == 2 else 0
 
     x = cp.Variable(n, nonneg=True)
     u_plus = cp.Variable(n, nonneg=True)
     u_minus = cp.Variable(n, nonneg=True)
 
-    factor_exposure = data.exposures.T @ x
-    factor_risk = cp.quad_form(factor_exposure, cp.psd_wrap(factor_covariance))
+    if n_factors > 0:
+        factor_covariance = project_psd(np.asarray(data.factor_covariance, dtype=float))
+        factor_exposure = exposures_arr.T @ x
+        factor_risk = cp.quad_form(factor_exposure, cp.psd_wrap(factor_covariance))
+    else:
+        factor_risk = 0.0
     specific_risk = cp.sum(cp.multiply(data.specific_variance, cp.square(x)))
     risk = factor_risk + specific_risk
 
@@ -256,7 +270,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         solve_kwargs["tol_feas"] = policy.solver.eps_abs
     try:
         problem.solve(**solve_kwargs)
-    except (cp.error.SolverError, ValueError) as exc:
+    except (cp.error.SolverError, cp.error.DCPError, ValueError) as exc:
         raise SolverFailure(f"CVXPY solver raised: {exc}") from exc
 
     if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):

@@ -25,8 +25,8 @@ def _parse_datetime(value: Any, field_name: str) -> datetime:
 
 def load_risk_model(path: Path) -> RiskModelSnapshot:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    if raw.get("schema_version") != "risk_model/1.0":
-        raise ContractError("risk model must use risk_model/1.0")
+    if raw.get("schema_version") not in ("risk_model/1.0", "risk_model/2.0"):
+        raise ContractError("risk model must use risk_model/1.0 or risk_model/2.0")
     return RiskModelSnapshot(
         as_of=_parse_datetime(raw.get("as_of"), "risk_model.as_of"),
         known_at=_parse_datetime(raw.get("known_at"), "risk_model.known_at"),
@@ -36,6 +36,8 @@ def load_risk_model(path: Path) -> RiskModelSnapshot:
         factor_covariance=raw["factor_covariance"],
         specific_variance=raw["specific_variance"],
         covered_symbols=tuple(raw.get("covered_symbols", raw["symbols"])),
+        factor_categories=tuple(str(c) for c in raw.get("factor_categories") or ()),
+        extensions=dict(raw.get("extensions") or {}),
     )
 
 
@@ -47,8 +49,11 @@ class RiskModelProvider:
     def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
         path = ref.primary_path
         raw = json.loads(path.read_text(encoding="utf-8"))
+        schema_version = raw.get("schema_version")
+        if schema_version not in ("risk_model/1.0", "risk_model/2.0"):
+            raise ContractError("risk model must use risk_model/1.0 or risk_model/2.0")
         return SnapshotHeader(
-            schema_version="risk_model/1.0",
+            schema_version=str(schema_version),
             source_id=f"risk_model:{ref.name}",
             source_version="1.0",
             as_of=_parse_datetime(raw.get("as_of"), "risk_model.as_of"),

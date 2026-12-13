@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -316,4 +317,52 @@ def test_contracts_reject_nan_inf_and_invalid_v2_bounds() -> None:
             price=10.0,
             timestamp=now,
             fees=-5.0,
+        )
+
+
+def test_zero_factor_diagonal_risk_model_converges() -> None:
+    d = _make_base_data(n=5, k=0)
+    out = solve_stock_target(StockTargetProblemData(**d), _make_policy())
+    assert np.isfinite(out.weights).all()
+    assert out.status in ("optimal", "optimal_inaccurate")
+
+
+def test_negative_variance_or_quad_cost_raises_solver_failure_not_dcp_error() -> None:
+    d_var = _make_base_data(n=5, k=2)
+    d_var["specific_variance"] = np.full(5, -0.01)
+    with pytest.raises(SolverFailure, match="negative value"):
+        solve_stock_target(StockTargetProblemData(**d_var), _make_policy())
+
+    d_quad = _make_base_data(n=5, k=2)
+    d_quad["quad_cost"] = np.full(5, -0.01)
+    with pytest.raises(SolverFailure, match="negative value"):
+        solve_stock_target(StockTargetProblemData(**d_quad), _make_policy())
+
+
+def test_run_writer_rejects_non_finite_json(tmp_path: Path) -> None:
+    from fpe.kernel.artifacts import LocalRunStore
+
+    store = LocalRunStore(tmp_path / "runs")
+    writer = store.start("run_nan_check")
+    try:
+        with pytest.raises(ValueError):
+            writer.write_json("bad.json", {"x": float("nan")})
+    finally:
+        writer.abort()
+
+
+def test_empty_alpha_parquet_header_raises_data_blocked(tmp_path: Path) -> None:
+    import pandas as pd
+
+    from fpe.kernel.errors import DataBlocked
+    from fpe.providers.alpha.parquet_long import AlphaSnapshotProvider
+    from fpe.providers.base import InputRef
+
+    empty_pq = tmp_path / "empty_alpha.parquet"
+    pd.DataFrame({"as_of": pd.Series(dtype="datetime64[ns, UTC]"), "known_at": pd.Series(dtype="datetime64[ns, UTC]")}).to_parquet(empty_pq)
+    with pytest.raises(DataBlocked, match="no rows"):
+        AlphaSnapshotProvider().header(
+            InputRef(name="a", kind="alpha_snapshot", provider_id="fpe.providers.alpha.parquet_long", paths={"primary": empty_pq}),
+            None,  # type: ignore[arg-type]
+            None,
         )

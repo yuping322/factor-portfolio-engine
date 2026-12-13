@@ -25,8 +25,8 @@ def _parse_datetime(value: Any, field_name: str) -> datetime:
 
 def load_trading_restrictions(path: Path) -> TradingRestrictions:
     raw = load_yaml_mapping(path)
-    if raw.get("schema_version") != "trading_restrictions/1.0":
-        raise ContractError("trading restrictions must use trading_restrictions/1.0")
+    if raw.get("schema_version") not in ("trading_restrictions/1.0", "trading_restrictions/2.0"):
+        raise ContractError("trading restrictions must use trading_restrictions/1.0 or trading_restrictions/2.0")
     per_symbol = {}
     for item in raw.get("per_symbol") or []:
         symbol = str(item["symbol"])
@@ -38,6 +38,10 @@ def load_trading_restrictions(path: Path) -> TradingRestrictions:
             limit_up=bool(item.get("limit_up", False)),
             limit_down=bool(item.get("limit_down", False)),
             borrow_available_qty=float(item.get("borrow_available_qty", 0.0)),
+            short_allowed=bool(item.get("short_allowed", False)),
+            borrow_rate_annual=float(item.get("borrow_rate_annual", 0.0)),
+            lot_size=float(item.get("lot_size", 1.0)),
+            min_trade_notional=float(item.get("min_trade_notional", 0.0)),
         )
     account = raw.get("account") or {}
     return TradingRestrictions(
@@ -49,6 +53,8 @@ def load_trading_restrictions(path: Path) -> TradingRestrictions:
         min_cash=float(account.get("min_cash", 0.0)),
         max_turnover=float(account.get("max_turnover", 2.0)),
         max_participation_rate=float(account.get("max_participation_rate", 0.1)),
+        min_net=float(account.get("min_net", 0.0)),
+        extensions=dict(raw.get("extensions") or {}),
     )
 
 
@@ -60,8 +66,11 @@ class TradingRestrictionsProvider:
     def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
         path = ref.primary_path
         raw = load_yaml_mapping(path)
+        schema_version = raw.get("schema_version")
+        if schema_version not in ("trading_restrictions/1.0", "trading_restrictions/2.0"):
+            raise ContractError("trading restrictions must use trading_restrictions/1.0 or trading_restrictions/2.0")
         return SnapshotHeader(
-            schema_version="trading_restrictions/1.0",
+            schema_version=str(schema_version),
             source_id=f"trading_restrictions:{ref.name}",
             source_version="1.0",
             as_of=_parse_datetime(raw.get("as_of"), "trading_restrictions.as_of"),

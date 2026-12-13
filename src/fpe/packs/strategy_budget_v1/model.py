@@ -269,6 +269,17 @@ def _solve_once(
     policy: StrategyBudgetPolicy,
 ) -> _CandidateResult:
     n_obs, n_strategies = returns.shape
+    if n_obs <= 0 or n_strategies <= 0:
+        raise SolverFailure(f"invalid strategy budget problem shape: ({n_obs}, {n_strategies})")
+    for arr_name, arr_val in (
+        ("returns", returns),
+        ("robust_mean", robust_mean),
+        ("covariance", covariance),
+        ("caps", caps),
+        ("current_raw", current_raw),
+    ):
+        if not np.isfinite(arr_val).all():
+            raise SolverFailure(f"non-finite value (NaN/Inf) in strategy budget input '{arr_name}'")
     current = np.minimum(np.maximum(current_raw, 0.0), caps)
     for group, cap in sorted(policy.style_group_max_allocations.items()):
         mask = np.asarray(
@@ -286,6 +297,8 @@ def _solve_once(
     z_slice = slice(n_strategies + 1, n_strategies + 1 + n_obs)
     u_slice = slice(n_strategies + 1 + n_obs, n_strategies + 1 + n_obs + n_strategies)
     denominator = (1.0 - policy.cvar_alpha) * n_obs
+    if not np.isfinite(denominator) or denominator <= 0.0:
+        raise SolverFailure(f"invalid CVaR tail denominator: {denominator}")
 
     if policy.solver.method == "CLARABEL":
         import cvxpy as cp
@@ -334,7 +347,7 @@ def _solve_once(
                 tol_feas=tol,
                 verbose=False,
             )
-        except cp.error.SolverError as exc:
+        except (cp.error.SolverError, cp.error.DCPError, ValueError) as exc:
             raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {exc}") from exc
         if prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or q_var.value is None:
             raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {prob.status}")

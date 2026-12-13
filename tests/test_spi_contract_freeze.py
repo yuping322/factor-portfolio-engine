@@ -278,3 +278,147 @@ releases:
         InputRef(name="sr", kind="strategy_release", provider_id="fpe.providers.strategy.strategy_release", paths={"primary": sr_file}), None, None  # type: ignore[arg-type]
     )
     assert sr_hdr.schema_version == "strategy_release/2.0"
+
+
+def test_remaining_providers_round_trip_v2_fields(tmp_path: Path) -> None:
+    import json
+
+    import pandas as pd
+
+    from fpe.providers.alpha.parquet_long import load_alpha_rows
+    from fpe.providers.base import InputRef
+    from fpe.providers.cost.linear_model import CostModelProvider, load_cost_model
+    from fpe.providers.restrictions.loader import TradingRestrictionsProvider, load_trading_restrictions
+    from fpe.providers.risk.factor_model import RiskModelProvider, load_risk_model
+
+    cost_file = tmp_path / "cost_v2.yaml"
+    cost_file.write_text(
+        """schema_version: cost_model/2.0
+as_of: "2026-06-01T09:30:00+08:00"
+known_at: "2026-06-01T09:30:00+08:00"
+commission_rate: 0.0003
+sell_tax_rate: 0.0005
+buy_tax_rate: 0.0001
+per_symbol:
+  - symbol: "000001.SZ"
+    spread_bps: 5.0
+    impact_coefficient: 0.1
+    daily_volatility: 0.02
+    adv_currency: 100000000.0
+    impact_exponent: 1.5
+    borrow_rate_bps: 25.0
+    min_commission: 5.0
+extensions:
+  venue: SZSE
+""",
+        encoding="utf-8",
+    )
+    cm = load_cost_model(cost_file)
+    assert cm.buy_tax_rate == 0.0001
+    assert cm.per_symbol["000001.SZ"].impact_exponent == 1.5
+    assert cm.per_symbol["000001.SZ"].borrow_rate_bps == 25.0
+    assert cm.per_symbol["000001.SZ"].min_commission == 5.0
+    assert cm.extensions["venue"] == "SZSE"
+    assert (
+        CostModelProvider()
+        .header(
+            InputRef(name="cm", kind="cost_model", provider_id="fpe.providers.cost.linear_model", paths={"primary": cost_file}),
+            None,  # type: ignore[arg-type]
+            None,
+        )
+        .schema_version
+        == "cost_model/2.0"
+    )
+
+    rest_file = tmp_path / "restrictions_v2.yaml"
+    rest_file.write_text(
+        """schema_version: trading_restrictions/2.0
+as_of: "2026-06-01T09:30:00+08:00"
+known_at: "2026-06-01T09:30:00+08:00"
+account:
+  max_gross: 1.5
+  max_net: 1.0
+  min_net: -0.2
+per_symbol:
+  - symbol: "000001.SZ"
+    short_allowed: true
+    borrow_rate_annual: 0.03
+    lot_size: 100.0
+    min_trade_notional: 5000.0
+extensions:
+  desk: cn_eq
+""",
+        encoding="utf-8",
+    )
+    tr = load_trading_restrictions(rest_file)
+    assert tr.min_net == -0.2
+    assert tr.per_symbol["000001.SZ"].short_allowed is True
+    assert tr.per_symbol["000001.SZ"].lot_size == 100.0
+    assert tr.per_symbol["000001.SZ"].min_trade_notional == 5000.0
+    assert (
+        TradingRestrictionsProvider()
+        .header(
+            InputRef(name="tr", kind="trading_restrictions", provider_id="fpe.providers.restrictions.loader", paths={"primary": rest_file}),
+            None,  # type: ignore[arg-type]
+            None,
+        )
+        .schema_version
+        == "trading_restrictions/2.0"
+    )
+
+    risk_file = tmp_path / "risk_v2.json"
+    risk_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "risk_model/2.0",
+                "as_of": "2026-06-01T09:30:00+08:00",
+                "known_at": "2026-06-01T09:30:00+08:00",
+                "symbols": ["A", "B"],
+                "factor_names": ["size", "bank"],
+                "factor_categories": ["style", "industry"],
+                "exposures": [[0.1, 1.0], [-0.1, 0.0]],
+                "factor_covariance": [[0.01, 0.0], [0.0, 0.02]],
+                "specific_variance": [0.04, 0.04],
+                "extensions": {"vendor": "cne6"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rm = load_risk_model(risk_file)
+    assert rm.factor_categories == ("style", "industry")
+    assert rm.extensions["vendor"] == "cne6"
+    assert (
+        RiskModelProvider()
+        .header(
+            InputRef(name="rm", kind="risk_model", provider_id="fpe.providers.risk.factor_model", paths={"primary": risk_file}),
+            None,  # type: ignore[arg-type]
+            None,
+        )
+        .schema_version
+        == "risk_model/2.0"
+    )
+
+    alpha_pq = tmp_path / "alpha_v2.parquet"
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
+    pd.DataFrame(
+        [
+            {
+                "strategy_id": "s1",
+                "strategy_version": "2.0",
+                "model_sha256": "abc",
+                "symbol": "000001.SZ",
+                "horizon": "5D",
+                "expected_return": 0.01,
+                "forecast_std": 0.02,
+                "confidence": 0.8,
+                "decay_half_life_days": 5.0,
+                "max_position_weight": 0.1,
+                "max_adv_fraction": 0.05,
+                "as_of": now,
+                "known_at": now,
+                "horizon_trading_days": 3.5,
+            }
+        ]
+    ).to_parquet(alpha_pq)
+    rows = load_alpha_rows(alpha_pq, known_at_cutoff=now)
+    assert rows[0].effective_horizon_days == 3.5

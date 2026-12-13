@@ -29,13 +29,16 @@ def _params(item: Mapping[str, Any]) -> SymbolCostParams:
         impact_coefficient=float(item["impact_coefficient"]),
         daily_volatility=float(item["daily_volatility"]),
         adv_currency=float(item["adv_currency"]),
+        impact_exponent=float(item.get("impact_exponent", 2.0)),
+        borrow_rate_bps=float(item.get("borrow_rate_bps", 0.0)),
+        min_commission=float(item.get("min_commission", 0.0)),
     )
 
 
 def load_cost_model(path: Path) -> CostModelSnapshot:
     raw = load_yaml_mapping(path)
-    if raw.get("schema_version") != "cost_model/1.0":
-        raise ContractError("cost model must use cost_model/1.0")
+    if raw.get("schema_version") not in ("cost_model/1.0", "cost_model/2.0"):
+        raise ContractError("cost model must use cost_model/1.0 or cost_model/2.0")
     per_symbol = {str(item["symbol"]): _params(item) for item in raw.get("per_symbol") or []}
     default_raw = raw.get("default_params")
     return CostModelSnapshot(
@@ -45,6 +48,8 @@ def load_cost_model(path: Path) -> CostModelSnapshot:
         sell_tax_rate=float(raw.get("sell_tax_rate", 0.0)),
         per_symbol=per_symbol,
         default_params=_params(default_raw) if default_raw is not None else None,
+        buy_tax_rate=float(raw.get("buy_tax_rate", 0.0)),
+        extensions=dict(raw.get("extensions") or {}),
     )
 
 
@@ -56,8 +61,11 @@ class CostModelProvider:
     def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
         path = ref.primary_path
         raw = load_yaml_mapping(path)
+        schema_version = raw.get("schema_version")
+        if schema_version not in ("cost_model/1.0", "cost_model/2.0"):
+            raise ContractError("cost model must use cost_model/1.0 or cost_model/2.0")
         return SnapshotHeader(
-            schema_version="cost_model/1.0",
+            schema_version=str(schema_version),
             source_id=f"cost_model:{ref.name}",
             source_version="1.0",
             as_of=_parse_datetime(raw.get("as_of"), "cost_model.as_of"),

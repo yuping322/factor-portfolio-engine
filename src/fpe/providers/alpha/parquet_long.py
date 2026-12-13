@@ -60,6 +60,10 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
         raw_score = (
             float(raw_score_value) if raw_score_value is not None and pd.notna(raw_score_value) else None
         )
+        htd_value = record.get("horizon_trading_days")
+        horizon_trading_days = (
+            float(htd_value) if htd_value is not None and pd.notna(htd_value) else None
+        )
         row = AlphaRow(
             strategy_id=str(record["strategy_id"]),
             strategy_version=str(record["strategy_version"]),
@@ -76,6 +80,7 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
             known_at=known_at,
             valid_until=valid_until,
             raw_score=raw_score,
+            horizon_trading_days=horizon_trading_days,
         )
         if row.known_at > known_at_cutoff:
             raise DataBlocked(
@@ -99,8 +104,14 @@ class AlphaSnapshotProvider:
         # a production AlphaSnapshot would carry a small separate manifest
         # with pre-declared bounds instead of requiring any Parquet scan.
         bounds = pd.read_parquet(path, columns=["as_of", "known_at"])
-        max_as_of = pd.Timestamp(bounds["as_of"].max()).to_pydatetime()
-        max_known_at = pd.Timestamp(bounds["known_at"].max()).to_pydatetime()
+        if bounds.empty:
+            raise DataBlocked("alpha snapshot contains no rows")
+        raw_as_of = bounds["as_of"].max()
+        raw_known_at = bounds["known_at"].max()
+        if pd.isna(raw_as_of) or pd.isna(raw_known_at):
+            raise DataBlocked("alpha snapshot contains missing as_of or known_at timestamps")
+        max_as_of = pd.Timestamp(raw_as_of).to_pydatetime()
+        max_known_at = pd.Timestamp(raw_known_at).to_pydatetime()
         return SnapshotHeader(
             schema_version="alpha_snapshot/1.0",
             source_id=f"alpha_snapshot:{ref.name}",
