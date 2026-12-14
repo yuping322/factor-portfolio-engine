@@ -5,9 +5,9 @@ from typing import Any
 
 import pytest
 
-from fpe.kernel.contracts.strategy import ApprovedBounds, StrategyReleaseEntry, ThresholdCondition
-from fpe.kernel.errors import ContractError
-from fpe.packs.market_context_v1.applicability import (
+from fpe.core.contracts.strategy import ApprovedBounds, StrategyReleaseEntry, ThresholdCondition
+from fpe.core.errors import ContractError
+from fpe.live.market_context.applicability import (
     ApplicabilityFactors,
     ApplicabilityLabel,
     compute_applicability,

@@ -5,13 +5,13 @@ from typing import Any
 
 import pytest
 
-from fpe.execution.bundle import ExecutionBundle
-from fpe.execution.dedup import idempotency_key
-from fpe.execution.feasibility import FeasibleTarget, FeasibleTargetRow
-from fpe.execution.reconciliation import diagnostics_for_unexplained_divergences, reconcile_layers
-from fpe.execution.slippage import compute_slippage
-from fpe.kernel.contracts import ExecutionBundleRef, ExecutionEvent, ExecutionEventType
-from fpe.kernel.errors import ContractError
+from fpe.core.contracts import ExecutionBundleRef, ExecutionEvent, ExecutionEventType
+from fpe.core.errors import ContractError
+from fpe.live.execution.bundle import ExecutionBundle
+from fpe.live.execution.dedup import idempotency_key
+from fpe.live.execution.feasibility import FeasibleTarget, FeasibleTargetRow
+from fpe.live.execution.reconciliation import diagnostics_for_unexplained_divergences, reconcile_layers
+from fpe.live.execution.slippage import compute_slippage
 
 T0 = datetime(2026, 9, 3, 10, 0, tzinfo=timezone.utc)
 

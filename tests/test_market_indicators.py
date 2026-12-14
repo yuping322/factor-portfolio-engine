@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from fpe.kernel.errors import ContractError
-from fpe.packs.market_context_v1.indicators import (
+from fpe.core.errors import ContractError
+from fpe.live.market_context.indicators import (
     breadth,
     correlation_concentration,
     crowding,

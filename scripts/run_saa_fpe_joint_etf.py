@@ -42,12 +42,12 @@ for extra_path in (SCRIPT_DIR, SAA_SRC_DIR):
     if str(extra_path) not in sys.path:
         sys.path.insert(0, str(extra_path))
 
-from fpe.adapters.yaml_io import write_yaml
+from fpe.core.yaml_io import write_yaml
 from fpe.api import PortfolioEngine
-from fpe.kernel.contracts import DecisionLevel, RunContext
-from fpe.kernel.decision_spi import DecisionInputs
-from fpe.kernel.policy import compile_policy
-from fpe.packs.market_context_v1.macro_controller import (
+from fpe.core.contracts import DecisionLevel, RunContext
+from fpe.core.decision_spi import DecisionInputs
+from fpe.core.policy import compile_policy
+from fpe.live.market_context.macro_controller import (
     MacroControllerConfig,
     MacroRegimeSnapshot,
     StrategyRegimeArchetype,
@@ -55,8 +55,8 @@ from fpe.packs.market_context_v1.macro_controller import (
     effective_strategy_caps,
     evaluate_macro_regime,
 )
-from fpe.packs.strategy_budget_v1.model import StrategyBudgetModel
-from fpe.packs.strategy_budget_v1.types import (
+from fpe.paper.model import StrategyBudgetModel
+from fpe.paper.types import (
     RoleEvidence,
     ShortAlphaStrategyInputs,
     StrategyDataset,

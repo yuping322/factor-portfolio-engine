@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from fpe.alpha.calibration import apply_calibration, fit_linear_calibration
-from fpe.kernel.errors import ContractError
+from fpe.core.errors import ContractError
+from fpe.live.alpha.calibration import apply_calibration, fit_linear_calibration
 
 
 def test_fit_linear_calibration_recovers_known_relationship() -> None:

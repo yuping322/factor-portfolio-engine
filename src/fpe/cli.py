@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fpe.api import PortfolioEngine
-from fpe.kernel.errors import FpeError
+from fpe.core.errors import FpeError
 
 
 def _parser() -> argparse.ArgumentParser:

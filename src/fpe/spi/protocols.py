@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol, runtime_checkable
 
-from fpe.kernel.contracts import AuditResult, DecisionSolution, RunContext, ValidationResult
-from fpe.kernel.decision_spi import DecisionInputs, DecisionModel
-from fpe.providers.base import InputProvider
+from fpe.core.contracts import AuditResult, DecisionSolution, RunContext, ValidationResult
+from fpe.core.decision_spi import DecisionInputs, DecisionModel
+from fpe.core.provider_base import InputProvider
 
 
 @dataclass(frozen=True)

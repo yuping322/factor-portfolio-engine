@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from fpe.application.compare import compare_stock_target_baselines
-from fpe.audit.attribution import decompose_stock_target_objective
-from fpe.kernel.policy import compile_stock_target_policy
-from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
+from fpe.core.policy import compile_stock_target_policy
+from fpe.live.attribution import decompose_stock_target_objective
+from fpe.live.compare import compare_stock_target_baselines
+from fpe.live.solver import StockTargetProblemData, solve_stock_target
 
 N = 4
 

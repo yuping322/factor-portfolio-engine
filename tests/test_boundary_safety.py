@@ -6,11 +6,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fpe.kernel.contracts import DecisionLevel
-from fpe.kernel.contracts.portfolio import Holding, PendingOrder, PortfolioState
-from fpe.kernel.errors import ContractError, SolverFailure
-from fpe.kernel.policy import StockTargetPolicy, StockTargetSolverPolicy
-from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
+from fpe.core.contracts import DecisionLevel
+from fpe.core.contracts.portfolio import Holding, PendingOrder, PortfolioState
+from fpe.core.errors import ContractError, SolverFailure
+from fpe.core.policy import StockTargetPolicy, StockTargetSolverPolicy
+from fpe.live.solver import StockTargetProblemData, solve_stock_target
 
 
 def _make_base_data(n: int = 10, k: int = 3, seed: int = 42) -> dict:
@@ -217,12 +217,12 @@ def test_pending_orders_multi_order_vwap_valuation() -> None:
 
 
 def test_contracts_reject_nan_inf_and_invalid_v2_bounds() -> None:
-    from fpe.kernel.contracts.alpha import AlphaRow, Horizon
-    from fpe.kernel.contracts.cost import CostModelSnapshot, SymbolCostParams
-    from fpe.kernel.contracts.execution import ExecutionEvent, ExecutionEventType
-    from fpe.kernel.contracts.restrictions import SymbolRestriction, TradingRestrictions
-    from fpe.kernel.contracts.risk import RiskModelSnapshot
-    from fpe.kernel.contracts.strategy import ApprovedBounds, ThresholdCondition
+    from fpe.core.contracts.alpha import AlphaRow, Horizon
+    from fpe.core.contracts.cost import CostModelSnapshot, SymbolCostParams
+    from fpe.core.contracts.execution import ExecutionEvent, ExecutionEventType
+    from fpe.core.contracts.restrictions import SymbolRestriction, TradingRestrictions
+    from fpe.core.contracts.risk import RiskModelSnapshot
+    from fpe.core.contracts.strategy import ApprovedBounds, ThresholdCondition
 
     now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
     with pytest.raises(ContractError):
@@ -340,7 +340,7 @@ def test_negative_variance_or_quad_cost_raises_solver_failure_not_dcp_error() ->
 
 
 def test_run_writer_rejects_non_finite_json(tmp_path: Path) -> None:
-    from fpe.kernel.artifacts import LocalRunStore
+    from fpe.core.artifacts import LocalRunStore
 
     store = LocalRunStore(tmp_path / "runs")
     writer = store.start("run_nan_check")
@@ -354,9 +354,9 @@ def test_run_writer_rejects_non_finite_json(tmp_path: Path) -> None:
 def test_empty_alpha_parquet_header_raises_data_blocked(tmp_path: Path) -> None:
     import pandas as pd
 
-    from fpe.kernel.errors import DataBlocked
-    from fpe.providers.alpha.parquet_long import AlphaSnapshotProvider
-    from fpe.providers.base import InputRef
+    from fpe.core.errors import DataBlocked
+    from fpe.core.provider_base import InputRef
+    from fpe.live.providers.alpha_parquet import AlphaSnapshotProvider
 
     empty_pq = tmp_path / "empty_alpha.parquet"
     pd.DataFrame({"as_of": pd.Series(dtype="datetime64[ns, UTC]"), "known_at": pd.Series(dtype="datetime64[ns, UTC]")}).to_parquet(empty_pq)
@@ -369,8 +369,8 @@ def test_empty_alpha_parquet_header_raises_data_blocked(tmp_path: Path) -> None:
 
 
 def test_execution_slippage_arrival_fallback_and_nan_guard() -> None:
-    from fpe.execution.slippage import compute_slippage
-    from fpe.kernel.contracts.execution import ExecutionEvent, ExecutionEventType
+    from fpe.core.contracts.execution import ExecutionEvent, ExecutionEventType
+    from fpe.live.execution.slippage import compute_slippage
 
     now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
     ev_fallback = ExecutionEvent(
@@ -403,7 +403,7 @@ def test_execution_slippage_arrival_fallback_and_nan_guard() -> None:
 
 
 def test_reconcile_layers_rejects_nan_weight() -> None:
-    from fpe.execution.reconciliation import reconcile_layers
+    from fpe.live.execution.reconciliation import reconcile_layers
 
     with pytest.raises(ContractError, match="non-finite"):
         reconcile_layers(
