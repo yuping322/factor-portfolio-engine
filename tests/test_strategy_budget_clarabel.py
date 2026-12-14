@@ -9,11 +9,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fpe.kernel.contracts import DecisionLevel, RunContext
-from fpe.kernel.decision_spi import DecisionInputs
-from fpe.kernel.policy import compile_policy
-from fpe.packs.strategy_budget_v1.model import StrategyBudgetModel
-from fpe.packs.strategy_budget_v1.types import (
+from fpe.core.contracts import DecisionLevel, RunContext
+from fpe.core.decision_spi import DecisionInputs
+from fpe.core.policy import compile_policy
+from fpe.paper.model import StrategyBudgetModel
+from fpe.paper.types import (
     RoleEvidence,
     ShortAlphaStrategyInputs,
     StrategyDataset,

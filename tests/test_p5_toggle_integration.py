@@ -10,8 +10,8 @@ from dataclasses import replace
 
 from test_stock_target_end_to_end import _build_scenario
 
-from fpe.application.orchestrator import prepare
-from fpe.kernel.decision_spi import DecisionInputs
+from fpe.core.decision_spi import DecisionInputs
+from fpe.core.orchestrator import prepare
 
 
 def test_toggle_off_ignores_degradation_overrides(tmp_path) -> None:

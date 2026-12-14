@@ -4,9 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from fpe.kernel.contracts import DecisionLevel, RunContext, Severity
-from fpe.kernel.errors import DataBlocked, TemporalError
-from fpe.kernel.temporal import SnapshotHeader, assert_admissible, assert_row_known_at_admissible
+from fpe.core.contracts import DecisionLevel, RunContext, Severity
+from fpe.core.errors import DataBlocked, TemporalError
+from fpe.core.temporal import SnapshotHeader, assert_admissible, assert_row_known_at_admissible
 
 
 def _context(**overrides) -> RunContext:

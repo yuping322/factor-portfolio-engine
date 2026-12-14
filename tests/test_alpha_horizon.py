@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from fpe.alpha.horizon import HorizonMergeMode, merge_horizons, rescale_to_horizon
-from fpe.kernel.contracts.alpha import AlphaRow, Horizon
-from fpe.kernel.errors import ContractError
+from fpe.core.contracts.alpha import AlphaRow, Horizon
+from fpe.core.errors import ContractError
+from fpe.live.alpha.horizon import HorizonMergeMode, merge_horizons, rescale_to_horizon
 
 
 def _row(horizon: Horizon, expected_return: float, forecast_std: float, half_life: float = 5.0) -> AlphaRow:

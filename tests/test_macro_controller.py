@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 
-from fpe.kernel.contracts.strategy import ApprovedBounds, StrategyReleaseEntry
-from fpe.kernel.errors import ContractError
-from fpe.packs.market_context_v1.macro_controller import (
+from fpe.core.contracts.strategy import ApprovedBounds, StrategyReleaseEntry
+from fpe.core.errors import ContractError
+from fpe.live.market_context.macro_controller import (
     MacroControllerConfig,
     MacroRegimeLabel,
     StrategyRegimeArchetype,

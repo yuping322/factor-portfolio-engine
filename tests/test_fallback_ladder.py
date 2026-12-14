@@ -18,12 +18,12 @@ from pathlib import Path
 
 import pytest
 
-from fpe.application.orchestrator import PreparedRun, _solve_with_fallback_ladder
-from fpe.application.run_spec import ComponentSelection, RunSpec
-from fpe.kernel.contracts import DecisionLevel, FileReference, RunContext, RunStatus
-from fpe.kernel.decision_spi import DecisionInputs
-from fpe.kernel.errors import PolicyError, SolverFailure
-from fpe.kernel.policy import CompiledPolicy, compile_policy
+from fpe.core.contracts import DecisionLevel, FileReference, RunContext, RunStatus
+from fpe.core.decision_spi import DecisionInputs
+from fpe.core.errors import PolicyError, SolverFailure
+from fpe.core.orchestrator import PreparedRun, _solve_with_fallback_ladder
+from fpe.core.policy import CompiledPolicy, compile_policy
+from fpe.core.run_spec import ComponentSelection, RunSpec
 
 
 def _context() -> RunContext:

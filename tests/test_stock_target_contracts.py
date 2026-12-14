@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from fpe.kernel.contracts import (
+from fpe.core.contracts import (
     CostModelSnapshot,
     Holding,
     PendingOrder,
@@ -14,7 +14,7 @@ from fpe.kernel.contracts import (
     SymbolRestriction,
     TradingRestrictions,
 )
-from fpe.kernel.errors import ContractError
+from fpe.core.errors import ContractError
 
 
 def _dt(text: str) -> datetime:

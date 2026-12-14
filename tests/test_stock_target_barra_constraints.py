@@ -8,10 +8,10 @@ from typing import Any
 import numpy as np
 import pytest
 
-from fpe.kernel.errors import AuditFailure, PolicyError, SolverFailure
-from fpe.kernel.policy import compile_stock_target_policy
-from fpe.packs.stock_target_v1.model import _self_audit
-from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
+from fpe.core.errors import AuditFailure, PolicyError, SolverFailure
+from fpe.core.policy import compile_stock_target_policy
+from fpe.live.model import _self_audit
+from fpe.live.solver import StockTargetProblemData, solve_stock_target
 
 
 def _policy(**constraint_overrides: Any):

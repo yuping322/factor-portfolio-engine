@@ -8,19 +8,19 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from fpe.kernel.contracts import DecisionLevel, RunContext
-from fpe.kernel.contracts.cost import CostModelSnapshot, SymbolCostParams
-from fpe.kernel.contracts.portfolio import Holding, PortfolioState
-from fpe.kernel.contracts.restrictions import TradingRestrictions
-from fpe.kernel.contracts.risk import RiskModelSnapshot
-from fpe.kernel.errors import SolverFailure
-from fpe.kernel.policy import StockTargetPolicy, StockTargetSolverPolicy
-from fpe.kernel.registry import CapabilityManifest, CapabilityRegistry
-from fpe.kernel.temporal import SnapshotHeader
-from fpe.packs.stock_target_v1.model import _build_problem_data
-from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
-from fpe.providers import base as providers_base
-from fpe.providers.base import InputKind, InputRef
+from fpe.core import provider_base as providers_base
+from fpe.core.contracts import DecisionLevel, RunContext
+from fpe.core.contracts.cost import CostModelSnapshot, SymbolCostParams
+from fpe.core.contracts.portfolio import Holding, PortfolioState
+from fpe.core.contracts.restrictions import TradingRestrictions
+from fpe.core.contracts.risk import RiskModelSnapshot
+from fpe.core.errors import SolverFailure
+from fpe.core.policy import StockTargetPolicy, StockTargetSolverPolicy
+from fpe.core.provider_base import InputKind, InputRef
+from fpe.core.registry import CapabilityManifest, CapabilityRegistry
+from fpe.core.temporal import SnapshotHeader
+from fpe.live.model import _build_problem_data
+from fpe.live.solver import StockTargetProblemData, solve_stock_target
 
 
 def _clarabel_policy(max_iterations: int = 200) -> StockTargetPolicy:

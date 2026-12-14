@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from fpe import PortfolioEngine
-from fpe.kernel.errors import ContractError
+from fpe.core.errors import ContractError
 
 SYMBOLS = ["SYM_A", "SYM_B", "SYM_C", "SYM_D", "SYM_E"]
 FACTORS = ["market", "value"]

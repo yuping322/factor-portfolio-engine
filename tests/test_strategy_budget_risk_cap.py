@@ -5,11 +5,11 @@ import math
 import numpy as np
 import pytest
 
-from fpe.kernel.contracts import DecisionLevel
-from fpe.kernel.errors import PolicyError
-from fpe.kernel.policy import SolverPolicy, StrategyBudgetPolicy, compile_strategy_budget_policy
-from fpe.packs.strategy_budget_v1.model import _audit, _risk_contributions, _risk_inputs, _solve_candidate
-from fpe.packs.strategy_budget_v1.types import RoleEvidence, StrategyDataset, StrategyMetadata
+from fpe.core.contracts import DecisionLevel
+from fpe.core.errors import PolicyError
+from fpe.core.policy import SolverPolicy, StrategyBudgetPolicy, compile_strategy_budget_policy
+from fpe.paper.model import _audit, _risk_contributions, _risk_inputs, _solve_candidate
+from fpe.paper.types import RoleEvidence, StrategyDataset, StrategyMetadata
 
 
 def _make_synthetic_dataset() -> StrategyDataset:

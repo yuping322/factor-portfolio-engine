@@ -6,9 +6,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from fpe.kernel.contracts.alpha import AlphaRow, Horizon
-from fpe.kernel.errors import ContractError, DataBlocked
-from fpe.providers.alpha.parquet_long import load_alpha_rows
+from fpe.core.contracts.alpha import AlphaRow, Horizon
+from fpe.core.errors import ContractError, DataBlocked
+from fpe.live.providers.alpha_parquet import load_alpha_rows
 
 
 def _row(**overrides) -> dict:

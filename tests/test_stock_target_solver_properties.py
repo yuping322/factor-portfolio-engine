@@ -11,8 +11,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from fpe.kernel.policy import compile_stock_target_policy
-from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
+from fpe.core.policy import compile_stock_target_policy
+from fpe.live.solver import StockTargetProblemData, solve_stock_target
 
 N = 6
 
@@ -136,7 +136,7 @@ def test_symbol_order_invariance() -> None:
 
 
 def test_infeasible_universe_raises_solver_failure() -> None:
-    from fpe.kernel.errors import SolverFailure
+    from fpe.core.errors import SolverFailure
 
     with pytest.raises(SolverFailure):
         solve_stock_target(_base_data(np.random.default_rng(6), symbols=()), _policy())

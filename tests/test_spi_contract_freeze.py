@@ -8,14 +8,14 @@ import numpy as np
 import pytest
 
 from fpe import api, spi
-from fpe.kernel.contracts.alpha import AlphaRow, Horizon
-from fpe.kernel.contracts.cost import CostModelSnapshot, SymbolCostParams
-from fpe.kernel.contracts.execution import ExecutionEvent, ExecutionEventType
-from fpe.kernel.contracts.portfolio import Holding, PendingOrder, PortfolioState
-from fpe.kernel.contracts.restrictions import SymbolRestriction, TradingRestrictions
-from fpe.kernel.contracts.risk import RiskModelSnapshot
-from fpe.kernel.contracts.strategy import ApprovedBounds
-from fpe.kernel.errors import ContractError
+from fpe.core.contracts.alpha import AlphaRow, Horizon
+from fpe.core.contracts.cost import CostModelSnapshot, SymbolCostParams
+from fpe.core.contracts.execution import ExecutionEvent, ExecutionEventType
+from fpe.core.contracts.portfolio import Holding, PendingOrder, PortfolioState
+from fpe.core.contracts.restrictions import SymbolRestriction, TradingRestrictions
+from fpe.core.contracts.risk import RiskModelSnapshot
+from fpe.core.contracts.strategy import ApprovedBounds
+from fpe.core.errors import ContractError
 
 
 class _DummySolverBackend:
@@ -195,9 +195,9 @@ def test_v2_additive_contract_fields_backward_compatible() -> None:
 
 
 def test_yaml_providers_round_trip_v2_fields(tmp_path: Path) -> None:
-    from fpe.providers.base import InputRef
-    from fpe.providers.portfolio.state import PortfolioStateProvider, load_portfolio_state
-    from fpe.providers.strategy.strategy_release import (
+    from fpe.core.provider_base import InputRef
+    from fpe.live.providers.portfolio_state import PortfolioStateProvider, load_portfolio_state
+    from fpe.live.providers.strategy_release import (
         StrategyReleaseProvider,
         load_strategy_release_set,
     )
@@ -285,11 +285,11 @@ def test_remaining_providers_round_trip_v2_fields(tmp_path: Path) -> None:
 
     import pandas as pd
 
-    from fpe.providers.alpha.parquet_long import load_alpha_rows
-    from fpe.providers.base import InputRef
-    from fpe.providers.cost.linear_model import CostModelProvider, load_cost_model
-    from fpe.providers.restrictions.loader import TradingRestrictionsProvider, load_trading_restrictions
-    from fpe.providers.risk.factor_model import RiskModelProvider, load_risk_model
+    from fpe.core.provider_base import InputRef
+    from fpe.live.providers.alpha_parquet import load_alpha_rows
+    from fpe.live.providers.cost_linear import CostModelProvider, load_cost_model
+    from fpe.live.providers.restrictions import TradingRestrictionsProvider, load_trading_restrictions
+    from fpe.live.providers.risk_factor import RiskModelProvider, load_risk_model
 
     cost_file = tmp_path / "cost_v2.yaml"
     cost_file.write_text(
@@ -425,11 +425,11 @@ extensions:
 
 
 def test_phase2_spi_registry_v2_and_cvxpy_backend() -> None:
-    from fpe.kernel.contracts import DecisionLevel
-    from fpe.kernel.policy import StockTargetPolicy, StockTargetSolverPolicy
-    from fpe.kernel.registry import CapabilityManifest, CapabilityRegistry
-    from fpe.kernel.solver_tuning import recommended_solver_config
-    from fpe.packs.stock_target_v1.solver import (
+    from fpe.core.contracts import DecisionLevel
+    from fpe.core.policy import StockTargetPolicy, StockTargetSolverPolicy
+    from fpe.core.registry import CapabilityManifest, CapabilityRegistry
+    from fpe.core.solver_tuning import recommended_solver_config
+    from fpe.live.solver import (
         CvxpyStockTargetBackend,
         StockTargetProblemData,
     )

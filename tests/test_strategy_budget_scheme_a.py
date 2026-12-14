@@ -9,9 +9,9 @@ import pytest
 import yaml
 
 from fpe import PortfolioEngine
-from fpe.audit.constraints import independent_audit_strategy_budget
-from fpe.kernel.errors import ContractError, DataBlocked, PolicyError
-from fpe.kernel.policy import compile_policy
+from fpe.core.errors import ContractError, DataBlocked, PolicyError
+from fpe.core.policy import compile_policy
+from fpe.paper.audit import independent_audit_strategy_budget
 
 
 def _write_yaml(path: Path, value: dict) -> None:

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from fpe.kernel.contracts import Severity
-from fpe.kernel.diagnostics import DiagnosticCode, compile_severity_overrides, make_diagnostic
-from fpe.kernel.errors import PolicyError
+from fpe.core.contracts import Severity
+from fpe.core.diagnostics import DiagnosticCode, compile_severity_overrides, make_diagnostic
+from fpe.core.errors import PolicyError
 
 
 def test_make_diagnostic_uses_floor_by_default() -> None:

@@ -33,10 +33,10 @@ import pytest
 import yaml
 
 from fpe import PortfolioEngine
-from fpe.kernel.errors import SolverFailure
-from fpe.kernel.policy import compile_stock_target_policy
-from fpe.kernel.solver_tuning import recommended_max_iterations
-from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
+from fpe.core.errors import SolverFailure
+from fpe.core.policy import compile_stock_target_policy
+from fpe.core.solver_tuning import recommended_max_iterations
+from fpe.live.solver import StockTargetProblemData, solve_stock_target
 
 # ---------------------------------------------------------------------------
 # Solver-level scenarios: bypass the full engine so we can push symbol

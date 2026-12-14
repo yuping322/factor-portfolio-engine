@@ -3,10 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from fpe.alpha.composite import synthesize_composite_alpha
-from fpe.kernel.contracts.alpha import AlphaRow, Horizon
-from fpe.kernel.contracts.strategy import ApprovedBounds, StrategyReleaseEntry
-from fpe.packs.market_context_v1.applicability import ApplicabilityFactors, compute_applicability
+from fpe.core.contracts.alpha import AlphaRow, Horizon
+from fpe.core.contracts.strategy import ApprovedBounds, StrategyReleaseEntry
+from fpe.live.alpha.composite import synthesize_composite_alpha
+from fpe.live.market_context.applicability import ApplicabilityFactors, compute_applicability
 
 
 def _row(strategy_id: str, symbol: str, expected_return: float, confidence: float = 0.7) -> AlphaRow:
@@ -69,7 +69,7 @@ def test_single_strategy_composite_equals_scaled_alpha() -> None:
 def test_zero_applicability_strategy_does_not_dilute_others() -> None:
     rows = [_row("s1", "SYM", 0.02, confidence=0.8), _row("s2", "SYM", 0.10, confidence=0.9)]
     zero_release = _release("s2", approval_state="SUSPENDED")
-    from fpe.packs.market_context_v1.applicability import compute_applicability as ca
+    from fpe.live.market_context.applicability import compute_applicability as ca
 
     factors = ApplicabilityFactors(
         evidence_strength=1.0,
