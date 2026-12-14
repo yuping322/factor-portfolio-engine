@@ -42,6 +42,7 @@ _registry.register(
     ),
     MultiPeriodStockTargetModel,
 )
+_registry.load_entry_points("models")
 _registry.freeze()
 
 

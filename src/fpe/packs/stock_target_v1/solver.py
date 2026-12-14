@@ -57,6 +57,8 @@ class StockTargetProblemData:
     style_limit: float | np.ndarray | None = None
     benchmark_weights: np.ndarray | None = None
     style_normalize_by_invested: bool = False
+    impact_exponent: float | np.ndarray = 2.0
+    buy_tax: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -112,11 +114,14 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
 
     for scalar_name, scalar_val in (
         ("sell_tax", data.sell_tax),
+        ("buy_tax", data.buy_tax),
         ("max_total_allocation", data.max_total_allocation),
         ("max_turnover", data.max_turnover),
     ):
         if not np.isfinite(float(scalar_val)):
             raise SolverFailure(f"non-finite scalar in problem data '{scalar_name}'")
+    if float(data.buy_tax) < 0.0 or float(data.sell_tax) < 0.0:
+        raise SolverFailure("tax rates in problem data must be non-negative")
 
     for nonneg_name, nonneg_val in (
         ("specific_variance", data.specific_variance),
@@ -143,12 +148,42 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     specific_risk = cp.sum(cp.multiply(data.specific_variance, cp.square(x)))
     risk = factor_risk + specific_risk
 
+    if np.ndim(data.impact_exponent) == 0:
+        exp_arr = np.full(n, float(data.impact_exponent), dtype=float)
+    else:
+        exp_arr = np.asarray(data.impact_exponent, dtype=float)
+        if exp_arr.shape != (n,):
+            raise SolverFailure(f"impact_exponent must be scalar or shape ({n},), got {exp_arr.shape}")
+    if not np.isfinite(exp_arr).all() or np.any(exp_arr < 1.0):
+        raise SolverFailure("impact_exponent must be finite and >= 1.0 for convexity")
+
     turnover = u_plus + u_minus
+    if np.allclose(exp_arr, 2.0, atol=1e-12, rtol=0.0):
+        impact_cost: Any = cp.sum(cp.multiply(data.quad_cost, cp.square(turnover)))
+    else:
+        if policy.solver.backend == "OSQP":
+            raise SolverFailure(
+                "non-quadratic impact_exponent (!= 2.0) requires a conic solver backend "
+                "(e.g. CLARABEL), not OSQP"
+            )
+        impact_terms: list[Any] = []
+        for exp_val in sorted({float(v) for v in exp_arr}):
+            mask = np.isclose(exp_arr, exp_val, atol=1e-12, rtol=0.0)
+            if abs(exp_val - 2.0) <= 1e-12:
+                impact_terms.append(cp.sum(cp.multiply(data.quad_cost[mask], cp.square(turnover[mask]))))
+            elif abs(exp_val - 1.0) <= 1e-12:
+                impact_terms.append(cp.sum(cp.multiply(data.quad_cost[mask], turnover[mask])))
+            else:
+                impact_terms.append(cp.sum(cp.multiply(data.quad_cost[mask], cp.power(turnover[mask], exp_val))))
+        impact_cost = sum(impact_terms) if impact_terms else 0.0
+
     cost = (
         cp.sum(cp.multiply(data.linear_cost, turnover))
         + data.sell_tax * cp.sum(u_minus)
-        + cp.sum(cp.multiply(data.quad_cost, cp.square(turnover)))
+        + impact_cost
     )
+    if data.buy_tax > 0.0:
+        cost = cost + data.buy_tax * cp.sum(u_plus)
     uncertainty_penalty = cp.sum(cp.multiply(data.composite_variance, cp.square(x)))
 
     objective = cp.Maximize(

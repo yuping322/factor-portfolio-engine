@@ -14,6 +14,7 @@ from fpe.providers import (  # noqa: F401  (registers built-in providers)
     risk,
     strategy,
 )
-from fpe.providers.base import freeze_providers
+from fpe.providers.base import freeze_providers, load_provider_entry_points
 
+load_provider_entry_points()
 freeze_providers()

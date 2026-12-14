@@ -114,7 +114,9 @@ def _build_problem_data(
     participation_cap = np.full(n, restrictions.max_participation_rate)
     linear_cost = np.zeros(n)
     quad_cost = np.zeros(n)
+    impact_exponents = np.full(n, 2.0, dtype=float)
     sell_tax = cost_model.sell_tax_rate
+    buy_tax = cost_model.buy_tax_rate
 
     for i, symbol in enumerate(universe):
         row = composite_rows.get(symbol)
@@ -133,9 +135,18 @@ def _build_problem_data(
         if cost_params is not None:
             linear_cost[i] = cost_model.commission_rate + cost_params.spread_bps / 1e4
             adv = max(cost_params.adv_currency, 1.0)
-            quad_cost[i] = (
-                cost_params.impact_coefficient * cost_params.daily_volatility * portfolio_state.nav / adv
-            )
+            exp_val = float(cost_params.impact_exponent)
+            impact_exponents[i] = exp_val
+            if abs(exp_val - 2.0) <= 1e-12:
+                quad_cost[i] = (
+                    cost_params.impact_coefficient * cost_params.daily_volatility * portfolio_state.nav / adv
+                )
+            else:
+                quad_cost[i] = (
+                    cost_params.impact_coefficient
+                    * cost_params.daily_volatility
+                    * ((portfolio_state.nav / adv) ** (exp_val - 1.0))
+                )
             participation_cap[i] = min(
                 participation_cap[i], restrictions.max_participation_rate * adv / portfolio_state.nav
             )
@@ -160,7 +171,11 @@ def _build_problem_data(
         specific_variance=np.asarray(risk_model.specific_variance, dtype=float),
         linear_cost=linear_cost,
         sell_tax=sell_tax,
+        buy_tax=buy_tax,
         quad_cost=quad_cost,
+        impact_exponent=(
+            2.0 if np.allclose(impact_exponents, 2.0, atol=1e-12, rtol=0.0) else impact_exponents
+        ),
         max_total_allocation=max_total_allocation,
         max_turnover=restrictions.max_turnover,
         max_sector_weight=policy.max_sector_weight,
@@ -394,6 +409,7 @@ class StockTargetModel:
             predicted_cost=float(
                 data.linear_cost @ np.abs(weights - data.current)
                 + data.sell_tax * np.clip(data.current - weights, 0.0, None).sum()
+                + data.buy_tax * np.clip(weights - data.current, 0.0, None).sum()
             ),
             objective_value=outcome.objective_value,
             solver_metadata={
