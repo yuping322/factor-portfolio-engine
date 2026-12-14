@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from fpe.audit.data_quality import audit_strategy_dataset_quality
-from fpe.packs.strategy_budget_v1.types import RoleEvidence, StrategyDataset, StrategyMetadata
+from fpe.paper.data_quality import audit_strategy_dataset_quality
+from fpe.paper.types import RoleEvidence, StrategyDataset, StrategyMetadata
 
 
 def _role() -> RoleEvidence:

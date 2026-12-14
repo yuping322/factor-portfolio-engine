@@ -28,6 +28,16 @@ dev = ["pytest>=8", "ruff>=0.4", "pyright>=1.1", "build>=1.2"]
 [project.scripts]
 fpe = "fpe.cli:main"
 
+[project.entry-points."fpe.providers"]
+
+[project.entry-points."fpe.models"]
+
+[project.entry-points."fpe.solvers"]
+
+[project.entry-points."fpe.adapters"]
+
+[project.entry-points."fpe.stores"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

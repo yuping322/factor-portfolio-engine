@@ -10,7 +10,7 @@ import yaml
 
 from fpe import PortfolioEngine
 from fpe.cli import main
-from fpe.kernel.errors import ContractError, DataBlocked
+from fpe.core.errors import ContractError, DataBlocked
 
 
 def _write_yaml(path: Path, value: dict) -> None:

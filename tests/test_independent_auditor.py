@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from fpe.audit.constraints import independent_audit_strategy_budget
-from fpe.kernel.policy import compile_strategy_budget_policy
+from fpe.core.policy import compile_strategy_budget_policy
+from fpe.paper.audit import independent_audit_strategy_budget
 
 
 def _write_yaml(path: Path, value: dict) -> None:
@@ -144,9 +144,9 @@ def test_independent_auditor_catches_negative_weight(bundle: Path) -> None:
 
 
 def test_independent_auditor_module_does_not_import_pack_or_provider_internals() -> None:
-    lines = Path("src/fpe/audit/constraints.py").read_text(encoding="utf-8").splitlines()
+    lines = Path("src/fpe/paper/audit.py").read_text(encoding="utf-8").splitlines()
     import_lines = [line for line in lines if line.startswith(("import ", "from "))]
-    forbidden = ("fpe.packs.strategy_budget_v1.model", "fpe.providers.strategy.short_alpha_bundle")
+    forbidden = ("fpe.paper.model", "fpe.paper.provider")
     for line in import_lines:
         assert not any(name in line for name in forbidden), f"forbidden import: {line}"
         assert "load_strategy_dataset" not in line

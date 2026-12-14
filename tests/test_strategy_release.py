@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -8,10 +7,9 @@ from typing import Any
 import pytest
 import yaml
 
-from fpe.kernel.contracts.strategy import ApprovedBounds, StrategyReleaseEntry, ThresholdCondition
-from fpe.kernel.errors import ContractError
-from fpe.providers.strategy.role_evidence_adapter import promote_role_evidence_to_strategy_release
-from fpe.providers.strategy.strategy_release import load_strategy_release_set
+from fpe.core.contracts.strategy import ApprovedBounds, StrategyReleaseEntry, ThresholdCondition
+from fpe.core.errors import ContractError
+from fpe.live.providers.strategy_release import load_strategy_release_set
 
 
 def _entry(**overrides: Any) -> StrategyReleaseEntry:
@@ -110,54 +108,3 @@ def test_load_strategy_release_set_rejects_wrong_schema(tmp_path: Path) -> None:
     path.write_text(yaml.safe_dump({"schema_version": "strategy_release/9.9"}), encoding="utf-8")
     with pytest.raises(ContractError):
         load_strategy_release_set(path)
-
-
-def test_role_evidence_migration_adapter(tmp_path: Path) -> None:
-    role_path = tmp_path / "role_evidence.yaml"
-    role_path.write_text(
-        yaml.safe_dump(
-            {
-                "schema_version": "role_evidence_set/1.0",
-                "known_at": "2026-09-02T00:00:00+00:00",
-                "strategies": [
-                    {
-                        "strategy_id": "alpha_a",
-                        "eligibility_state": "ELIGIBLE",
-                        "logic_status": "PASS",
-                        "empirical_status": "PASS",
-                        "qualified_functions": ["RETURN"],
-                        "implementation_form": "STANDALONE",
-                        "limits": {"max_role_budget": 0.3},
-                    },
-                    {
-                        "strategy_id": "hedge_b",
-                        "eligibility_state": "INELIGIBLE",
-                        "logic_status": "NOT_TESTED",
-                        "empirical_status": "NOT_TESTED",
-                        "qualified_functions": [],
-                        "implementation_form": "STANDALONE",
-                        "limits": {},
-                    },
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    specs_path = tmp_path / "runtime_specs.json"
-    specs_path.write_text(
-        json.dumps(
-            {
-                "schema_version": "runtime_specs/1.0",
-                "specs": {
-                    "alpha_a": {"strategy_version": "v1", "card_sha256": "card-a"},
-                    "hedge_b": {"strategy_version": "v1", "card_sha256": "card-b"},
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    release_set = promote_role_evidence_to_strategy_release(role_path, specs_path)
-    assert release_set.releases["alpha_a"].approval_state == "ACTIVE"
-    assert release_set.releases["alpha_a"].approved_bounds.max_portfolio_weight == 0.3
-    assert release_set.releases["hedge_b"].approval_state == "SUSPENDED"
-    assert release_set.runnable_ids() == ("alpha_a",)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from fpe.kernel.hashing import quantize_float, quantize_tree, sha256_json
+from fpe.core.hashing import quantize_float, quantize_tree, sha256_json
 
 
 def test_quantize_float_collapses_floating_point_noise() -> None:

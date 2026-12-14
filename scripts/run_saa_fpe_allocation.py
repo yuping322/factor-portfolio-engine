@@ -23,13 +23,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from fpe.adapters.yaml_io import write_yaml
+from fpe.core.yaml_io import write_yaml
 from fpe.api import PortfolioEngine
-from fpe.kernel.contracts import DecisionLevel, RunContext
-from fpe.kernel.contracts.strategy import ApprovedBounds, StrategyReleaseEntry
-from fpe.kernel.decision_spi import DecisionInputs
-from fpe.kernel.policy import compile_policy, compile_stock_target_policy
-from fpe.packs.market_context_v1.macro_controller import (
+from fpe.core.contracts import DecisionLevel, RunContext
+from fpe.core.contracts.strategy import ApprovedBounds, StrategyReleaseEntry
+from fpe.core.decision_spi import DecisionInputs
+from fpe.core.policy import compile_policy, compile_stock_target_policy
+from fpe.live.market_context.macro_controller import (
     MacroControllerConfig,
     MacroRegimeSnapshot,
     StrategyRegimeArchetype,
@@ -37,10 +37,10 @@ from fpe.packs.market_context_v1.macro_controller import (
     effective_strategy_caps,
     evaluate_macro_regime,
 )
-from fpe.packs.stock_target_v1.model import _self_audit as stock_self_audit
-from fpe.packs.stock_target_v1.solver import StockTargetProblemData, solve_stock_target
-from fpe.packs.strategy_budget_v1.model import StrategyBudgetModel
-from fpe.packs.strategy_budget_v1.types import (
+from fpe.live.model import _self_audit as stock_self_audit
+from fpe.live.solver import StockTargetProblemData, solve_stock_target
+from fpe.paper.model import StrategyBudgetModel
+from fpe.paper.types import (
     RoleEvidence,
     ShortAlphaStrategyInputs,
     StrategyDataset,
