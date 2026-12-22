@@ -379,6 +379,21 @@ class StockTargetModel:
             release = release_set.releases.get(row.strategy_id)
             if release is None or not release.is_runnable:
                 continue
+            if release.is_expired_at(context.decision_at):
+                return ValidationResult(
+                    ok=False,
+                    diagnostics=(
+                        make_diagnostic(
+                            DiagnosticCode.STALE_INPUT,
+                            component_id=_COMPONENT_ID,
+                            message=(
+                                f"strategy release for {row.strategy_id} expired at "
+                                f"{release.expires_at.isoformat()} (decision_at={context.decision_at.isoformat()})"
+                            ),
+                            severity=Severity.BLOCK,
+                        ),
+                    ),
+                )
             if row.strategy_version != release.strategy_version:
                 return ValidationResult(
                     ok=False,

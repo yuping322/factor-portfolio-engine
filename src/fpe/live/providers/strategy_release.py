@@ -100,6 +100,15 @@ def load_strategy_release_set(path: Path) -> StrategyReleaseSet:
                 item.get("kill_conditions"), f"releases[{sid}].kill_conditions"
             ),
             evidence_refs=tuple(str(e) for e in item.get("evidence_refs", [])),
+            expires_at=(
+                _parse_datetime(item["expires_at"], f"releases[{sid}].expires_at")
+                if item.get("expires_at") is not None
+                else None
+            ),
+            approved_presets=tuple(str(p) for p in (item.get("approved_presets") or [])),
+            weights_sha256=(
+                str(item["weights_sha256"]) if item.get("weights_sha256") is not None else None
+            ),
         )
     return StrategyReleaseSet(
         schema_version=str(raw.get("schema_version")),

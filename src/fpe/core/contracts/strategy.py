@@ -100,12 +100,17 @@ class StrategyReleaseEntry:
     degradation_conditions: tuple[ThresholdCondition, ...] = ()
     kill_conditions: tuple[ThresholdCondition, ...] = ()
     evidence_refs: tuple[str, ...] = ()
+    expires_at: datetime | None = None
+    approved_presets: tuple[str, ...] = ()
+    weights_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if self.approval_state not in _ALLOWED_APPROVAL_STATES:
             raise ContractError(f"unsupported approval_state: {self.approval_state}")
         if self.approved_at.tzinfo is None:
             raise ContractError("StrategyReleaseEntry.approved_at must include a timezone")
+        if self.expires_at is not None and self.expires_at.tzinfo is None:
+            raise ContractError("StrategyReleaseEntry.expires_at must include a timezone")
 
     @property
     def is_runnable(self) -> bool:
@@ -114,6 +119,10 @@ class StrategyReleaseEntry:
         comparison); everything else is not — most importantly SUSPENDED
         and RETIRED, which FPE can never override back to runnable."""
         return self.approval_state in ("ACTIVE", "PAPER")
+
+    def is_expired_at(self, ref_time: datetime) -> bool:
+        """Return True if upstream admission passport TTL has expired at ref_time."""
+        return self.expires_at is not None and self.expires_at < ref_time
 
 
 @dataclass(frozen=True)
