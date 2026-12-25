@@ -54,7 +54,8 @@ class CapabilityRegistry:
 
         loaded = 0
         for _name, plugin_obj in sorted(discover_plugins(group).items()):
-            manifest, factory = plugin_obj() if callable(plugin_obj) else plugin_obj
+            resolved: Any = plugin_obj() if callable(plugin_obj) else plugin_obj
+            manifest, factory = resolved
             key = (manifest.plugin_id, manifest.plugin_version)
             if key not in self._items:
                 self.register(manifest, factory)

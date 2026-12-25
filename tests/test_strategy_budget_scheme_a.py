@@ -103,11 +103,15 @@ def _build_scheme_a_workspace(
     }
     _write_yaml(tmp_path / "base_profile.yaml", base_profile)
 
-    groups_map = style_groups_map if style_groups_map is not None else {
-        "micro_a": ["MICRO_CAP", "HIGH_VOL"],
-        "micro_b": ["MICRO_CAP"],
-        "core_c": ["LOW_VOL"],
-    }
+    groups_map = (
+        style_groups_map
+        if style_groups_map is not None
+        else {
+            "micro_a": ["MICRO_CAP", "HIGH_VOL"],
+            "micro_b": ["MICRO_CAP"],
+            "core_c": ["LOW_VOL"],
+        }
+    )
     _write_yaml(
         tmp_path / "roles.yaml",
         {
@@ -644,4 +648,3 @@ def test_bool_and_null_values_rejected_cleanly(tmp_path: Path) -> None:
         )
         with pytest.raises(ContractError):
             PortfolioEngine().optimize(spec_path)
-

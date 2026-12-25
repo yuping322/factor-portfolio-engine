@@ -243,7 +243,14 @@ extensions:
     assert ps.pending_orders[0].reference_price == 12.4
     assert ps.extensions["broker"] == "sim"
     ps_hdr = PortfolioStateProvider().header(
-        InputRef(name="ps", kind="portfolio_state", provider_id="fpe.providers.portfolio.state", paths={"primary": ps_file}), None, None  # type: ignore[arg-type]
+        InputRef(
+            name="ps",
+            kind="portfolio_state",
+            provider_id="fpe.providers.portfolio.state",
+            paths={"primary": ps_file},
+        ),
+        None,
+        None,  # type: ignore[arg-type]
     )
     assert ps_hdr.schema_version == "portfolio_state/2.0"
 
@@ -275,7 +282,14 @@ releases:
     assert bounds.max_gross_capacity == 50_000_000.0
     assert bounds.base_currency == "USD"
     sr_hdr = StrategyReleaseProvider().header(
-        InputRef(name="sr", kind="strategy_release", provider_id="fpe.providers.strategy.strategy_release", paths={"primary": sr_file}), None, None  # type: ignore[arg-type]
+        InputRef(
+            name="sr",
+            kind="strategy_release",
+            provider_id="fpe.providers.strategy.strategy_release",
+            paths={"primary": sr_file},
+        ),
+        None,
+        None,  # type: ignore[arg-type]
     )
     assert sr_hdr.schema_version == "strategy_release/2.0"
 
@@ -322,7 +336,12 @@ extensions:
     assert (
         CostModelProvider()
         .header(
-            InputRef(name="cm", kind="cost_model", provider_id="fpe.providers.cost.linear_model", paths={"primary": cost_file}),
+            InputRef(
+                name="cm",
+                kind="cost_model",
+                provider_id="fpe.providers.cost.linear_model",
+                paths={"primary": cost_file},
+            ),
             None,  # type: ignore[arg-type]
             None,
         )
@@ -358,7 +377,12 @@ extensions:
     assert (
         TradingRestrictionsProvider()
         .header(
-            InputRef(name="tr", kind="trading_restrictions", provider_id="fpe.providers.restrictions.loader", paths={"primary": rest_file}),
+            InputRef(
+                name="tr",
+                kind="trading_restrictions",
+                provider_id="fpe.providers.restrictions.loader",
+                paths={"primary": rest_file},
+            ),
             None,  # type: ignore[arg-type]
             None,
         )
@@ -390,7 +414,12 @@ extensions:
     assert (
         RiskModelProvider()
         .header(
-            InputRef(name="rm", kind="risk_model", provider_id="fpe.providers.risk.factor_model", paths={"primary": risk_file}),
+            InputRef(
+                name="rm",
+                kind="risk_model",
+                provider_id="fpe.providers.risk.factor_model",
+                paths={"primary": risk_file},
+            ),
             None,  # type: ignore[arg-type]
             None,
         )

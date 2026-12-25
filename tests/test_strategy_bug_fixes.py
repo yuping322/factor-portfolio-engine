@@ -55,7 +55,7 @@ def test_restrictions_min_cash_and_max_net_are_enforced(tmp_path: Path) -> None:
     run_spec = _build_scenario(tmp_path, run_id="bug-max-net")
     rest = yaml.safe_load((tmp_path / "restrictions.yaml").read_text(encoding="utf-8"))
     rest["account"]["min_cash"] = 0.60  # tighter than policy.min_cash=0.20
-    rest["account"]["max_net"] = 0.35   # even tighter
+    rest["account"]["max_net"] = 0.35  # even tighter
     (tmp_path / "restrictions.yaml").write_text(yaml.safe_dump(rest), encoding="utf-8")
 
     res = PortfolioEngine().optimize(run_spec, publish=False)
@@ -148,17 +148,19 @@ def test_fallback_cash_respects_locked_positions_and_liquidates_sellable(tmp_pat
 
     pol = yaml.safe_load((tmp_path / "policy.yaml").read_text(encoding="utf-8"))
     pol["solver"]["max_iterations"] = 1
-    pol["common"] = {"fallback_ladder": [
-        {"stage": "PRIMARY", "objective": "PRIMARY", "status_on_success": "OPTIMAL"},
-        {"stage": "CASH_FALLBACK", "objective": "CASH", "status_on_success": "CASH_FALLBACK"},
-    ]}
+    pol["common"] = {
+        "fallback_ladder": [
+            {"stage": "PRIMARY", "objective": "PRIMARY", "status_on_success": "OPTIMAL"},
+            {"stage": "CASH_FALLBACK", "objective": "CASH", "status_on_success": "CASH_FALLBACK"},
+        ]
+    }
     (tmp_path / "policy.yaml").write_text(yaml.safe_dump(pol), encoding="utf-8")
 
     res = PortfolioEngine().optimize(run_spec, publish=False)
     assert res.status == "CASH_FALLBACK"
     by_sym = {r["symbol"]: r["target_weight"] for r in res.portfolio_release["rows"]}
     assert by_sym["SYM_A"] == pytest.approx(0.10, abs=1e-5)  # held because locked/limit_down
-    assert by_sym["SYM_B"] == pytest.approx(0.0, abs=1e-5)   # liquidated
+    assert by_sym["SYM_B"] == pytest.approx(0.0, abs=1e-5)  # liquidated
     assert res.portfolio_release["predicted_cost"] > 0.0
 
 
@@ -305,10 +307,12 @@ def test_fallback_cash_respects_max_turnover_limit(tmp_path: Path) -> None:
     pol_path = tmp_path / "policy.yaml"
     pol = yaml.safe_load(pol_path.read_text(encoding="utf-8"))
     pol["solver"]["max_iterations"] = 1
-    pol["common"] = {"fallback_ladder": [
-        {"stage": "PRIMARY", "objective": "PRIMARY", "status_on_success": "OPTIMAL"},
-        {"stage": "CASH_FALLBACK", "objective": "CASH", "status_on_success": "CASH_FALLBACK"},
-    ]}
+    pol["common"] = {
+        "fallback_ladder": [
+            {"stage": "PRIMARY", "objective": "PRIMARY", "status_on_success": "OPTIMAL"},
+            {"stage": "CASH_FALLBACK", "objective": "CASH", "status_on_success": "CASH_FALLBACK"},
+        ]
+    }
     pol_path.write_text(yaml.safe_dump(pol, sort_keys=False), encoding="utf-8")
 
     result = PortfolioEngine().optimize(run_spec, publish=False)
@@ -406,9 +410,6 @@ def test_no_buy_symbol_never_emits_solver_residual_dust(tmp_path: Path) -> None:
     assert res.status == "OPTIMAL"
     sym_b = next(r for r in res.portfolio_release["rows"] if r["symbol"] == "SYM_B")
     assert sym_b["target_weight"] == 0.0
-
-
-
 
 
 def _make_live_policy(**overrides: object) -> object:
@@ -543,10 +544,11 @@ def test_horizon_merge_inverse_variance_handles_zero_std_exact_row() -> None:
         known_at=_dt(),
         horizon_trading_days=5.0,
     )
-    merged = merge_horizons([exact_row, noisy_row], target_days=5, mode=HorizonMergeMode.INVERSE_VARIANCE_WEIGHTED)
+    merged = merge_horizons(
+        [exact_row, noisy_row], target_days=5, mode=HorizonMergeMode.INVERSE_VARIANCE_WEIGHTED
+    )
     assert merged.expected_return == pytest.approx(0.05)
     assert merged.variance == pytest.approx(0.0)
-
 
 
 def _make_release_set(strategy_id: str = "s1") -> object:
@@ -636,7 +638,11 @@ def test_stock_target_model_auto_wires_sector_and_style_caps_from_factor_categor
         },
     )
 
-    app = {"s1": compute_applicability(release_set.releases["s1"], ApplicabilityFactors(1.0, 1.0, 1.0, 1.0, 1.0, 1.0))}
+    app = {
+        "s1": compute_applicability(
+            release_set.releases["s1"], ApplicabilityFactors(1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+        )
+    }
     comp = synthesize_composite_alpha(alpha_rows, app, target_horizon_days=5)
     pdata = _build_problem_data(
         universe=symbols,

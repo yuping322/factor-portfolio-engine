@@ -33,7 +33,9 @@ def _parse_float(value: Any, field: str) -> float:
     try:
         parsed = float(value)
     except (TypeError, ValueError) as exc:
-        raise ContractError(f"strategy runtime context {field} must be a finite number, got {value!r}") from exc
+        raise ContractError(
+            f"strategy runtime context {field} must be a finite number, got {value!r}"
+        ) from exc
     return parsed
 
 

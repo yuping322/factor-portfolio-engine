@@ -6,7 +6,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-
 from fpe.core.contracts import (
     CostModelSnapshot,
     DecisionLevel,
@@ -99,6 +98,7 @@ def test_stock_target_validate_inputs_blocks_expired_passport(tmp_path: Path) ->
         ),
     )
     import numpy as np
+
     pstate = PortfolioState(
         as_of=decision_at,
         known_at=decision_at,

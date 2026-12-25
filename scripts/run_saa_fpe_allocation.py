@@ -23,12 +23,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from fpe.core.yaml_io import write_yaml
 from fpe.api import PortfolioEngine
 from fpe.core.contracts import DecisionLevel, RunContext
 from fpe.core.contracts.strategy import ApprovedBounds, StrategyReleaseEntry
 from fpe.core.decision_spi import DecisionInputs
 from fpe.core.policy import compile_policy, compile_stock_target_policy
+from fpe.core.yaml_io import write_yaml
 from fpe.live.market_context.macro_controller import (
     MacroControllerConfig,
     MacroRegimeSnapshot,
@@ -297,7 +297,9 @@ def compute_daily_market_breadth(panel_path: Path) -> pd.DataFrame:
     return grouped.sort_index()
 
 
-def build_strategy_releases(specs: tuple[StrategySpec, ...] = SAA_STRATEGIES) -> dict[str, StrategyReleaseEntry]:
+def build_strategy_releases(
+    specs: tuple[StrategySpec, ...] = SAA_STRATEGIES,
+) -> dict[str, StrategyReleaseEntry]:
     return {
         spec.strategy_id: StrategyReleaseEntry(
             strategy_id=spec.strategy_id,
@@ -404,9 +406,7 @@ def evaluate_date_macro_and_caps(
     # Governance discipline: SHADOW reserve sleeves carry conservative evidence_strength (0.35)
     # so they can receive small probe budgets if strongly attractive without crowding out
     # formally admitted ACTIVE core sleeves on short-window noise.
-    evidence_strengths = {
-        s.strategy_id: (1.0 if s.initial_state == "ACTIVE" else 0.35) for s in specs
-    }
+    evidence_strengths = {s.strategy_id: (1.0 if s.initial_state == "ACTIVE" else 0.35) for s in specs}
     app_map = compute_macro_applicability_map(
         regime=regime,
         releases=releases,
@@ -774,9 +774,7 @@ def run_monthly_walkforward(
     fpe_str_s = pd.Series(dict(fpe_strict_daily)).sort_index()
     wf_dates = fpe_net_s.index
 
-    bench_s = (
-        bench_df.set_index("trade_date")["daily_return"].reindex(wf_dates).fillna(0.0).astype(float)
-    )
+    bench_s = bench_df.set_index("trade_date")["daily_return"].reindex(wf_dates).fillna(0.0).astype(float)
     w_live_vec = np.asarray([SPECS_BY_ID[s].current_weight for s in ALL_SIDS], dtype=float)
     w_ew70_vec = np.asarray([0.07 if s in ACTIVE_10_SIDS else 0.0 for s in ALL_SIDS], dtype=float)
     w_ew100_vec = np.asarray([0.10 if s in ACTIVE_10_SIDS else 0.0 for s in ALL_SIDS], dtype=float)
@@ -864,8 +862,7 @@ def run_stock_target_barra_audit_2026_12_04(
     sw_latest = sw.groupby("stock_code").last()
     l2_by_stock = sig.groupby("stock_code")["industry"].first().to_dict()
     l1_by_stock = {
-        s: str(sw_latest.loc[s, "industry"]) if s in sw_latest.index else str(l2_by_stock[s])
-        for s in symbols
+        s: str(sw_latest.loc[s, "industry"]) if s in sw_latest.index else str(l2_by_stock[s]) for s in symbols
     }
 
     # 2) Full A-share cross-section on 2026-12-04 for genuine market-standardized Barra style z-scores
@@ -1274,9 +1271,7 @@ def run_expanded_candidate_pool_scenario(
             "bear_2026_h2": _portfolio_stats(exp_s[bear_mask], bench_s[bear_mask]),
         },
     }
-    (output_dir / "expanded_fpe_allocation.json").write_text(
-        json.dumps(payload, indent=2), encoding="utf-8"
-    )
+    (output_dir / "expanded_fpe_allocation.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return payload
 
 
@@ -1305,7 +1300,11 @@ def main() -> None:
     raw_pnl.index = pd.to_datetime(raw_pnl.index)
     netted_pnl = build_realistic_netted_returns(raw_pnl)
 
-    bench = pd.read_parquet(args.scratch_dir / "bench_3y.parquet").sort_values("trade_date").reset_index(drop=True)
+    bench = (
+        pd.read_parquet(args.scratch_dir / "bench_3y.parquet")
+        .sort_values("trade_date")
+        .reset_index(drop=True)
+    )
     bench["trade_date"] = pd.to_datetime(bench["trade_date"])
 
     breadth_df = compute_daily_market_breadth(args.scratch_dir / "panel_3y_adj.parquet")

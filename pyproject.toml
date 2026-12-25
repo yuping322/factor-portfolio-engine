@@ -16,10 +16,9 @@ dependencies = [
   "pyarrow>=14",
   "pyyaml>=6",
   "scipy>=1.10",
-  # Pinned to a commit, not a branch: quant-core has no tagged release yet
-  # (see quant-core CHANGELOG.md Batch 15). Bump this SHA deliberately, not
-  # as a side effect of an unrelated change.
-  "quant-core @ git+https://github.com/yuping322/quant-core.git@898716e17370ae788fd6e7d30f852cf2621bc088",
+  # Pinned to the tagged quant-core v1.0.2 release commit SHA. Bump this SHA
+  # deliberately, not as a side effect of an unrelated change.
+  "quant-core @ git+https://github.com/yuping322/quant-core.git@6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f",
 ]
 
 [project.optional-dependencies]
@@ -54,3 +53,4 @@ select = ["E4", "E7", "E9", "F", "I"]
 [tool.pyright]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
+include = ["src"]

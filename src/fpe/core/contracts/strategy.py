@@ -40,7 +40,9 @@ class ApprovedBounds:
             and math.isfinite(self.max_applicability)
             and 0.0 <= self.min_applicability <= self.max_applicability <= 1.0
         ):
-            raise ContractError("approved_bounds requires finite 0 <= min_applicability <= max_applicability <= 1")
+            raise ContractError(
+                "approved_bounds requires finite 0 <= min_applicability <= max_applicability <= 1"
+            )
         for name, value in (
             ("max_portfolio_weight", self.max_portfolio_weight),
             ("max_gross_capacity_cny", self.max_gross_capacity_cny),
@@ -190,4 +192,3 @@ class StrategyRuntimeContext:
             raise ContractError(
                 f"StrategyRuntimeContext.regime_confidence must be in [0, 1], got {self.regime_confidence}"
             )
-

@@ -182,9 +182,7 @@ def evaluate_macro_regime(
         adv_arr = np.asarray(advances, dtype=float)[-cfg.short_trend_window :]
         dec_arr = np.asarray(declines, dtype=float)[-cfg.short_trend_window :]
         breadth_est = breadth(adv_arr, dec_arr)
-        s_breadth = _clip01(
-            (breadth_est.value + cfg.breadth_scale_bound) / (2.0 * cfg.breadth_scale_bound)
-        )
+        s_breadth = _clip01((breadth_est.value + cfg.breadth_scale_bound) / (2.0 * cfg.breadth_scale_bound))
         sub_scores["breadth"] = s_breadth
         health = 0.35 * s_trend + 0.30 * s_vol + 0.25 * s_dd + 0.10 * s_breadth
     else:

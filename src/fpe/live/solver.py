@@ -174,14 +174,12 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
             elif abs(exp_val - 1.0) <= 1e-12:
                 impact_terms.append(cp.sum(cp.multiply(data.quad_cost[mask], turnover[mask])))
             else:
-                impact_terms.append(cp.sum(cp.multiply(data.quad_cost[mask], cp.power(turnover[mask], exp_val))))
+                impact_terms.append(
+                    cp.sum(cp.multiply(data.quad_cost[mask], cp.power(turnover[mask], exp_val)))
+                )
         impact_cost = sum(impact_terms) if impact_terms else 0.0
 
-    cost = (
-        cp.sum(cp.multiply(data.linear_cost, turnover))
-        + data.sell_tax * cp.sum(u_minus)
-        + impact_cost
-    )
+    cost = cp.sum(cp.multiply(data.linear_cost, turnover)) + data.sell_tax * cp.sum(u_minus) + impact_cost
     if data.buy_tax > 0.0:
         cost = cost + data.buy_tax * cp.sum(u_plus)
     uncertainty_penalty = cp.sum(cp.multiply(data.composite_variance, cp.square(x)))
@@ -233,9 +231,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         if not np.isfinite(sector_matrix).all():
             raise SolverFailure("non-finite value (NaN/Inf) in problem data 'sector_matrix'")
         if sector_matrix.ndim != 2 or sector_matrix.shape[1] != n:
-            raise SolverFailure(
-                f"sector_matrix must have shape (n_sectors, {n}), got {sector_matrix.shape}"
-            )
+            raise SolverFailure(f"sector_matrix must have shape (n_sectors, {n}), got {sector_matrix.shape}")
         n_sectors = sector_matrix.shape[0]
         if n_sectors > 0 and effective_max_sector_weight is not None:
             sector_caps = _broadcast_bound(effective_max_sector_weight, n_sectors, "max_sector_weight")
@@ -254,17 +250,13 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
                 [("sector_dev_upper", c_sec_dev_hi), ("sector_dev_lower", c_sec_dev_lo)]
             )
 
-    effective_style_limit = (
-        data.style_limit if data.style_limit is not None else policy.style_exposure_limit
-    )
+    effective_style_limit = data.style_limit if data.style_limit is not None else policy.style_exposure_limit
     if data.style_matrix is not None and effective_style_limit is not None:
         style_matrix = np.asarray(data.style_matrix, dtype=float)
         if not np.isfinite(style_matrix).all():
             raise SolverFailure("non-finite value (NaN/Inf) in problem data 'style_matrix'")
         if style_matrix.ndim != 2 or style_matrix.shape[0] != n:
-            raise SolverFailure(
-                f"style_matrix must have shape ({n}, n_styles), got {style_matrix.shape}"
-            )
+            raise SolverFailure(f"style_matrix must have shape ({n}, n_styles), got {style_matrix.shape}")
         n_styles = style_matrix.shape[1]
         if n_styles > 0:
             limits = _broadcast_bound(effective_style_limit, n_styles, "style_limit")
@@ -281,9 +273,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
                 c_style_hi = style_exp <= limits
                 c_style_lo = style_exp >= -limits
             constraints.extend([c_style_hi, c_style_lo])
-            named_extra_constraints.extend(
-                [("style_upper", c_style_hi), ("style_lower", c_style_lo)]
-            )
+            named_extra_constraints.extend([("style_upper", c_style_hi), ("style_lower", c_style_lo)])
 
     problem = cp.Problem(objective, constraints)
     solver = _SOLVER_MAP.get(policy.solver.backend)

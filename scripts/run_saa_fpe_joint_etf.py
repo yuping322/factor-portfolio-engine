@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -42,27 +41,7 @@ for extra_path in (SCRIPT_DIR, SAA_SRC_DIR):
     if str(extra_path) not in sys.path:
         sys.path.insert(0, str(extra_path))
 
-from fpe.core.yaml_io import write_yaml
-from fpe.api import PortfolioEngine
-from fpe.core.contracts import DecisionLevel, RunContext
-from fpe.core.decision_spi import DecisionInputs
-from fpe.core.policy import compile_policy
-from fpe.live.market_context.macro_controller import (
-    MacroControllerConfig,
-    MacroRegimeSnapshot,
-    StrategyRegimeArchetype,
-    compute_macro_applicability_map,
-    effective_strategy_caps,
-    evaluate_macro_regime,
-)
-from fpe.paper.model import StrategyBudgetModel
-from fpe.paper.types import (
-    RoleEvidence,
-    ShortAlphaStrategyInputs,
-    StrategyDataset,
-    StrategyMetadata,
-)
-from run_saa_fpe_allocation import (
+from run_saa_fpe_allocation import (  # noqa: E402
     ACTIVE_10_SIDS,
     ALL_SIDS,
     SAA_STRATEGIES,
@@ -75,12 +54,33 @@ from run_saa_fpe_allocation import (
     compute_daily_market_breadth,
     make_policy_dict,
 )
-from short_alpha_admission.etf.defense import load_market
-from short_alpha_admission.etf.execution import (
+from short_alpha_admission.etf.defense import load_market  # noqa: E402
+from short_alpha_admission.etf.execution import (  # noqa: E402
     combine_stock_and_etf_portfolio_summary,
     plan_etf_netted_delta_orders,
     project_etf_feasibility,
     scale_etf_targets_by_budget,
+)
+
+from fpe.api import PortfolioEngine  # noqa: E402
+from fpe.core.contracts import DecisionLevel, RunContext  # noqa: E402
+from fpe.core.decision_spi import DecisionInputs  # noqa: E402
+from fpe.core.policy import compile_policy  # noqa: E402
+from fpe.core.yaml_io import write_yaml  # noqa: E402
+from fpe.live.market_context.macro_controller import (  # noqa: E402
+    MacroControllerConfig,
+    MacroRegimeSnapshot,
+    StrategyRegimeArchetype,
+    compute_macro_applicability_map,
+    effective_strategy_caps,
+    evaluate_macro_regime,
+)
+from fpe.paper.model import StrategyBudgetModel  # noqa: E402
+from fpe.paper.types import (  # noqa: E402
+    RoleEvidence,
+    ShortAlphaStrategyInputs,
+    StrategyDataset,
+    StrategyMetadata,
 )
 
 ETF_SCENARIO_ID = "next_open_monthly_10bp"
@@ -124,8 +124,7 @@ def load_official_no_equity_etf_pnl(etf_run_dir: Path) -> pd.DataFrame:
     pnl_path = etf_run_dir / "standalone_strategy_daily_pnl.parquet"
     df = pd.read_parquet(pnl_path)
     sub = df[
-        df["scenario_id"].eq(ETF_SCENARIO_ID)
-        & df["strategy_id"].isin(OFFICIAL_NO_EQUITY_ETF_IDS)
+        df["scenario_id"].eq(ETF_SCENARIO_ID) & df["strategy_id"].isin(OFFICIAL_NO_EQUITY_ETF_IDS)
     ].copy()
     if sub.empty:
         raise ValueError(f"no {ETF_SCENARIO_ID} no-equity ETF PnL found in {pnl_path}")
@@ -150,7 +149,19 @@ def compute_etf_verification_and_correlations(
     perf_sub = perf_csv[
         perf_csv["scenario"].eq(ETF_SCENARIO_ID)
         & perf_csv["strategy"].isin(OFFICIAL_NO_EQUITY_ETF_IDS)
-        & perf_csv["window"].isin(["full", "6y", "3y", "2022", "2024", "2025", "2026_pre_may", "2026_may_dec", "2026_csi1000_peak_trough"])
+        & perf_csv["window"].isin(
+            [
+                "full",
+                "6y",
+                "3y",
+                "2022",
+                "2024",
+                "2025",
+                "2026_pre_may",
+                "2026_may_dec",
+                "2026_csi1000_peak_trough",
+            ]
+        )
     ].copy()
 
     official_metrics: dict[str, dict[str, Any]] = {}
@@ -179,7 +190,9 @@ def compute_etf_verification_and_correlations(
 
     w_live = np.asarray([SPECS_BY_ID[s].current_weight for s in ACTIVE_10_SIDS], dtype=float)
     live_comp_raw = pd.Series(raw_3y.to_numpy() @ w_live, index=common_dates, name="live_low_turnover_v1_raw")
-    live_comp_net = pd.Series(net_3y.to_numpy() @ w_live, index=common_dates, name="live_low_turnover_v1_netted")
+    live_comp_net = pd.Series(
+        net_3y.to_numpy() @ w_live, index=common_dates, name="live_low_turnover_v1_netted"
+    )
     bench_s = bench_df.set_index("trade_date")["daily_return"].reindex(common_dates).fillna(0.0).astype(float)
 
     def _pair_stats(etf_s: pd.Series, ref_s: pd.Series) -> dict[str, float]:
@@ -260,9 +273,7 @@ def evaluate_joint_macro_and_caps(
         config=cfg,
     )
     archetypes = {s.strategy_id: s.archetype for s in specs}
-    evidence_strengths = {
-        s.strategy_id: (1.0 if s.initial_state == "ACTIVE" else 0.35) for s in specs
-    }
+    evidence_strengths = {s.strategy_id: (1.0 if s.initial_state == "ACTIVE" else 0.35) for s in specs}
     app_map = compute_macro_applicability_map(
         regime=regime,
         releases=releases,
@@ -311,7 +322,6 @@ def run_formal_joint_orchestrator_2026_12_04(
 
     as_of_iso = "2026-12-04T20:00:00+08:00"
     scenario_id = "joint_stock_netted_etf_10bp"
-    sids = tuple(s.strategy_id for s in specs)
 
     # 1) standalone_strategy_daily_pnl.parquet
     long_rows: list[dict[str, Any]] = []
@@ -462,7 +472,9 @@ def run_formal_joint_orchestrator_2026_12_04(
         write_yaml(output_dir / "joint_promotion_candidate.yaml", result.decision_candidate)
         write_yaml(output_dir / "joint_short_alpha_profile.yaml", result.profile)
 
-    allocs_by_id = {row["strategy_id"]: float(row["allocation"]) for row in result.portfolio_release["allocations"]}
+    allocs_by_id = {
+        row["strategy_id"]: float(row["allocation"]) for row in result.portfolio_release["allocations"]
+    }
     etf_budget = sum(allocs_by_id.get(sid, 0.0) for sid in OFFICIAL_NO_EQUITY_ETF_IDS)
     stock_budget = sum(allocs_by_id.get(sid, 0.0) for sid in ALL_SIDS)
     selected_etfs = [sid for sid in OFFICIAL_NO_EQUITY_ETF_IDS if allocs_by_id.get(sid, 0.0) > 1e-6]
@@ -489,7 +501,9 @@ def run_formal_joint_orchestrator_2026_12_04(
             "allocations": [
                 {
                     "strategy_id": row["strategy_id"],
-                    "asset_class": "ETF_DEFENSE" if row["strategy_id"] in OFFICIAL_NO_EQUITY_ETF_IDS else "STOCK",
+                    "asset_class": "ETF_DEFENSE"
+                    if row["strategy_id"] in OFFICIAL_NO_EQUITY_ETF_IDS
+                    else "STOCK",
                     "family_id": specs_map[row["strategy_id"]].family_id,
                     "allocation": round(float(row["allocation"]), 6),
                     "effective_cap": eff_caps[row["strategy_id"]],
@@ -497,7 +511,9 @@ def run_formal_joint_orchestrator_2026_12_04(
                     "selected": bool(row["selected"]),
                     "reason": row["reason"],
                 }
-                for row in sorted(result.portfolio_release["allocations"], key=lambda r: -float(r["allocation"]))
+                for row in sorted(
+                    result.portfolio_release["allocations"], key=lambda r: -float(r["allocation"])
+                )
             ],
         },
     }
@@ -686,11 +702,7 @@ def run_unified_execution_dry_run_2026_12_04(
     fund_daily["close"] = pd.to_numeric(fund_daily["close"], errors="coerce")
     raw_px_df = fund_daily[fund_daily["trade_date"] <= pd.Timestamp(eff_date)].sort_values("trade_date")
     raw_close_map = (
-        raw_px_df.dropna(subset=["close"])
-        .groupby("ts_code")["close"]
-        .last()
-        .astype(float)
-        .to_dict()
+        raw_px_df.dropna(subset=["close"]).groupby("ts_code")["close"].last().astype(float).to_dict()
     )
 
     # 2) Scale ETF targets by FPE budget
@@ -829,7 +841,9 @@ def main() -> None:
     parser.add_argument("--scratch-dir", type=Path, default=default_scratch)
     parser.add_argument("--output-dir", type=Path, default=default_scratch / "fpe_joint_etf")
     parser.add_argument("--etf-run-dir", type=Path, default=default_saa_root / "var/etf_defense/run-20261207")
-    parser.add_argument("--etf-snapshot-dir", type=Path, default=default_saa_root / "var/etf_defense/tushare-snapshot")
+    parser.add_argument(
+        "--etf-snapshot-dir", type=Path, default=default_saa_root / "var/etf_defense/tushare-snapshot"
+    )
     args = parser.parse_args()
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -840,7 +854,11 @@ def main() -> None:
     netted_stock = build_realistic_netted_returns(raw_stock)
 
     etf_daily_6y = load_official_no_equity_etf_pnl(args.etf_run_dir)
-    bench = pd.read_parquet(args.scratch_dir / "bench_3y.parquet").sort_values("trade_date").reset_index(drop=True)
+    bench = (
+        pd.read_parquet(args.scratch_dir / "bench_3y.parquet")
+        .sort_values("trade_date")
+        .reset_index(drop=True)
+    )
     bench["trade_date"] = pd.to_datetime(bench["trade_date"])
     breadth_df = compute_daily_market_breadth(args.scratch_dir / "panel_3y_adj.parquet")
 
@@ -1058,7 +1076,9 @@ def main() -> None:
             f"  {k:30s} | Tot={v['total_return']:+7.2%} | Vol={v['annualized_volatility']:6.2%} | "
             f"MDD={v['max_drawdown']:+7.2%}"
         )
-    print("Diagnostics (cap20):", summary_payload["monthly_walkforward"]["diagnostics"]["fpe_joint_etf_cap20"])
+    print(
+        "Diagnostics (cap20):", summary_payload["monthly_walkforward"]["diagnostics"]["fpe_joint_etf_cap20"]
+    )
 
     print("\n=== 4. 2026-12-04 Unified Stock + ETF Execution Dry-Run ===")
     led = exec_demo["combined_portfolio_ledger"]

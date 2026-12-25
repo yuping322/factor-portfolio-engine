@@ -252,7 +252,9 @@ def test_contracts_reject_nan_inf_and_invalid_v2_bounds() -> None:
     with pytest.raises(ContractError):
         TradingRestrictions(as_of=now, known_at=now, max_gross=float("inf"))
     with pytest.raises(ContractError):
-        SymbolCostParams(spread_bps=float("nan"), impact_coefficient=0.1, daily_volatility=0.02, adv_currency=1e6)
+        SymbolCostParams(
+            spread_bps=float("nan"), impact_coefficient=0.1, daily_volatility=0.02, adv_currency=1e6
+        )
     with pytest.raises(ContractError):
         CostModelSnapshot(as_of=now, known_at=now, commission_rate=float("nan"), sell_tax_rate=0.0)
     with pytest.raises(ContractError):
@@ -359,10 +361,17 @@ def test_empty_alpha_parquet_header_raises_data_blocked(tmp_path: Path) -> None:
     from fpe.live.providers.alpha_parquet import AlphaSnapshotProvider
 
     empty_pq = tmp_path / "empty_alpha.parquet"
-    pd.DataFrame({"as_of": pd.Series(dtype="datetime64[ns, UTC]"), "known_at": pd.Series(dtype="datetime64[ns, UTC]")}).to_parquet(empty_pq)
+    pd.DataFrame(
+        {"as_of": pd.Series(dtype="datetime64[ns, UTC]"), "known_at": pd.Series(dtype="datetime64[ns, UTC]")}
+    ).to_parquet(empty_pq)
     with pytest.raises(DataBlocked, match="no rows"):
         AlphaSnapshotProvider().header(
-            InputRef(name="a", kind="alpha_snapshot", provider_id="fpe.providers.alpha.parquet_long", paths={"primary": empty_pq}),
+            InputRef(
+                name="a",
+                kind="alpha_snapshot",
+                provider_id="fpe.providers.alpha.parquet_long",
+                paths={"primary": empty_pq},
+            ),
             None,  # type: ignore[arg-type]
             None,
         )

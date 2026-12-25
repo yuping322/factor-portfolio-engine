@@ -75,9 +75,8 @@ def independent_audit_strategy_budget(
                 raw_regime = ctx_entry["regime_multiplier"] if "regime_multiplier" in ctx_entry else 1.0
                 raw_deg = ctx_entry["degradation_score"] if "degradation_score" in ctx_entry else 0.0
                 if (
-                    (policy.regime_scaling_enabled and (isinstance(raw_regime, bool) or raw_regime is None))
-                    or (policy.dynamic_feedback_enabled and (isinstance(raw_deg, bool) or raw_deg is None))
-                ):
+                    policy.regime_scaling_enabled and (isinstance(raw_regime, bool) or raw_regime is None)
+                ) or (policy.dynamic_feedback_enabled and (isinstance(raw_deg, bool) or raw_deg is None)):
                     violations.append(f"INVALID_RUNTIME_CONTEXT_BOUNDS:{sid}")
                 else:
                     try:
@@ -136,4 +135,3 @@ def independent_audit_strategy_budget(
         violations=tuple(violations),
         detail=detail,
     )
-

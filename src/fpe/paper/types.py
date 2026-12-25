@@ -26,7 +26,6 @@ class RoleEvidence:
     limits: Mapping[str, float] = field(default_factory=dict)
     style_groups: tuple[str, ...] = ()
 
-
     @property
     def is_eligible_standalone(self) -> bool:
         return (

@@ -229,9 +229,7 @@ def _build_problem_data(
                 sector_names = tuple(risk_model.factor_names[idx] for idx in sec_cols)
         if style_matrix is None:
             sty_cols = [
-                idx
-                for idx, cat in enumerate(risk_model.factor_categories)
-                if str(cat).lower() == "style"
+                idx for idx, cat in enumerate(risk_model.factor_categories) if str(cat).lower() == "style"
             ]
             if sty_cols:
                 style_matrix = exposures_arr[:, sty_cols]
@@ -379,7 +377,7 @@ class StockTargetModel:
             release = release_set.releases.get(row.strategy_id)
             if release is None or not release.is_runnable:
                 continue
-            if release.is_expired_at(context.decision_at):
+            if release.is_expired_at(context.decision_at) and release.expires_at is not None:
                 return ValidationResult(
                     ok=False,
                     diagnostics=(

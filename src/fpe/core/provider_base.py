@@ -115,7 +115,13 @@ def load_provider_entry_points() -> int:
 
     loaded = 0
     for _name, provider_obj in sorted(discover_plugins("providers").items()):
-        provider = provider_obj() if callable(provider_obj) and not isinstance(provider_obj, InputProvider) else provider_obj
+        provider = (
+            provider_obj()
+            if callable(provider_obj) and not isinstance(provider_obj, InputProvider)
+            else provider_obj
+        )
+        if not isinstance(provider, InputProvider):
+            raise TypeError(f"Provider plugin {_name!r} does not satisfy InputProvider protocol")
         if provider.provider_id not in _PROVIDERS:
             register_provider(provider)
             loaded += 1

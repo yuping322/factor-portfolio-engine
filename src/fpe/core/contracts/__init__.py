@@ -14,6 +14,7 @@ from fpe.core.contracts.common import (
     ValidationResult,
 )
 from fpe.core.contracts.cost import CostModelSnapshot, SymbolCostParams
+from fpe.core.contracts.evidence import EvidenceRecord
 from fpe.core.contracts.execution import ExecutionBundleRef, ExecutionEvent, ExecutionEventType
 from fpe.core.contracts.market import IndicatorEstimate, MarketStateSnapshot
 from fpe.core.contracts.portfolio import Holding, PendingOrder, PortfolioState
@@ -32,6 +33,7 @@ __all__ = [
     "ApprovedBounds",
     "AuditResult",
     "CostModelSnapshot",
+    "EvidenceRecord",
     "ExecutionBundleRef",
     "ExecutionEvent",
     "ExecutionEventType",

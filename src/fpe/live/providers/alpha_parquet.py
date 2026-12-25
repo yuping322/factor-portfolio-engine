@@ -61,9 +61,7 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
             float(raw_score_value) if raw_score_value is not None and pd.notna(raw_score_value) else None
         )
         htd_value = record.get("horizon_trading_days")
-        horizon_trading_days = (
-            float(htd_value) if htd_value is not None and pd.notna(htd_value) else None
-        )
+        horizon_trading_days = float(htd_value) if htd_value is not None and pd.notna(htd_value) else None
         row = AlphaRow(
             strategy_id=str(record["strategy_id"]),
             strategy_version=str(record["strategy_version"]),

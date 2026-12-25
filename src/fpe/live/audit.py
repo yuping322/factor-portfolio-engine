@@ -8,10 +8,14 @@ from fpe.core.policy import StockTargetPolicy
 from fpe.core.yaml_io import load_yaml_mapping
 
 
-def _independent_effective_weights(portfolio_raw: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, float]]:
+def _independent_effective_weights(
+    portfolio_raw: Mapping[str, Any],
+) -> tuple[dict[str, float], dict[str, float]]:
     nav = float(portfolio_raw["nav"])
     holdings: Mapping[str, Any] = {str(h["symbol"]): h for h in portfolio_raw.get("holdings") or []}
-    mark_prices: dict[str, float] = {str(k): float(v) for k, v in (portfolio_raw.get("mark_prices") or {}).items()}
+    mark_prices: dict[str, float] = {
+        str(k): float(v) for k, v in (portfolio_raw.get("mark_prices") or {}).items()
+    }
     pending_net: dict[str, float] = {}
     order_ref_prices: dict[str, float] = {}
     for order in portfolio_raw.get("pending_orders") or []:

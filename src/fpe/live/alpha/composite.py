@@ -66,10 +66,7 @@ def synthesize_composite_alpha(
         # alpha stays on the same return scale as risk_model and cost_model, while
         # preserving shrinkage toward 0 when a single low-confidence signal has weight < 1.
         norm = max(total_weight, 1.0)
-        contributions = {
-            strategy_id: (weight / norm) * exp_ret
-            for strategy_id, weight, exp_ret, _ in items
-        }
+        contributions = {strategy_id: (weight / norm) * exp_ret for strategy_id, weight, exp_ret, _ in items}
         composite_return = sum(contributions.values())
         composite_variance = (
             sum(((weight / norm) ** 2) * var for _, weight, _, var in items) * correlation_inflation

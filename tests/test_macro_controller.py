@@ -122,9 +122,7 @@ def test_applicability_and_effective_caps_respect_strategy_card_and_approved_bou
         "offensive": StrategyRegimeArchetype.OFFENSIVE_HIGH_BETA,
         "panic": StrategyRegimeArchetype.PANIC_EVENT,
     }
-    app_map = compute_macro_applicability_map(
-        regime=bear, releases=releases, archetypes=archetypes
-    )
+    app_map = compute_macro_applicability_map(regime=bear, releases=releases, archetypes=archetypes)
     assert 0.0 < app_map["offensive"].value <= 0.80
     assert app_map["defensive"].value > app_map["offensive"].value
 
@@ -148,8 +146,6 @@ def test_determinism_and_validation() -> None:
     assert s1.to_dict() == s2.to_dict()
 
     with pytest.raises(ContractError):
-        evaluate_macro_regime(
-            as_of=datetime(2026, 12, 4), benchmark_returns=rets, benchmark_closes=closes
-        )
+        evaluate_macro_regime(as_of=datetime(2026, 12, 4), benchmark_returns=rets, benchmark_closes=closes)
     with pytest.raises(ContractError):
         MacroControllerConfig(min_total_allocation=0.9, max_total_allocation=0.5)

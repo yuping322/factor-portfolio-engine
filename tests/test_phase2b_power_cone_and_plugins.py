@@ -35,7 +35,9 @@ def _clarabel_policy(max_iterations: int = 200) -> StockTargetPolicy:
         min_cash=0.0,
         default_max_position_weight=0.5,
         horizon_merge_mode="single",
-        solver=StockTargetSolverPolicy(backend="CLARABEL", max_iterations=max_iterations, eps_abs=1e-7, eps_rel=1e-7),
+        solver=StockTargetSolverPolicy(
+            backend="CLARABEL", max_iterations=max_iterations, eps_abs=1e-7, eps_rel=1e-7
+        ),
     )
 
 

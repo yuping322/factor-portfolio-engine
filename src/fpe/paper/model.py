@@ -3,7 +3,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass, replace
-from typing import Mapping
+from typing import Any, Mapping
 
 import numpy as np
 from quant_core.risk.covariance import project_psd
@@ -315,7 +315,7 @@ def _solve_once(
             + policy.tail_aversion * cvar_expr
             + policy.weight_change_penalty * cp.sum(u_var)
         )
-        cp_constraints: list[object] = [
+        cp_constraints: list[Any] = [
             q_var <= caps,
             cp.sum(q_var) <= policy.max_total_allocation,
             z_var + returns @ q_var + eta_var >= 0.0,
@@ -324,12 +324,18 @@ def _solve_once(
         ]
         for role, cap in sorted(policy.role_max_allocations.items()):
             mask = np.asarray(
-                [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
+                [
+                    1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0
+                    for sid in included_ids
+                ]
             )
             cp_constraints.append(mask @ q_var <= cap)
         for role, floor in sorted(policy.role_min_allocations.items()):
             mask = np.asarray(
-                [1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0 for sid in included_ids]
+                [
+                    1.0 if role in dataset.metadata[sid].role.qualified_functions else 0.0
+                    for sid in included_ids
+                ]
             )
             cp_constraints.append(mask @ q_var >= floor)
         for group, cap in sorted(policy.style_group_max_allocations.items()):
@@ -348,17 +354,20 @@ def _solve_once(
                 tol_feas=tol,
                 verbose=False,
             )
-        except (cp.error.SolverError, cp.error.DCPError, ValueError) as exc:
+        except (cp.SolverError, cp.DCPError, ValueError) as exc:
             raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {exc}") from exc
         if prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or q_var.value is None:
             raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {prob.status}")
         q = np.round(np.clip(np.asarray(q_var.value, dtype=float), 0.0, None), 12)
         q[q < policy.selection_epsilon] = 0.0
         portfolio_returns = returns @ q
+        obj_value = (
+            float(np.asarray(prob.value, dtype=float).item()) if prob.value is not None else float("nan")
+        )
         return _CandidateResult(
             included_ids=included_ids,
             weights=q,
-            objective=float(prob.value),
+            objective=obj_value,
             solver_metadata={
                 "method": policy.solver.method,
                 "success": True,
@@ -465,13 +474,17 @@ def _solve_candidate(
     returns = np.asarray(dataset.returns[:, columns], dtype=float)
     robust_mean, covariance = _risk_inputs(returns, policy)
     current = np.asarray([dataset.metadata[sid].current_weight for sid in included_ids], dtype=float)
-    cap_source = effective_caps if effective_caps is not None else {
-        sid: dataset.metadata[sid].max_weight for sid in included_ids
-    }
+    cap_source = (
+        effective_caps
+        if effective_caps is not None
+        else {sid: dataset.metadata[sid].max_weight for sid in included_ids}
+    )
     base_caps = np.asarray([cap_source[sid] for sid in included_ids], dtype=float)
     working_caps = _volatility_tightened_caps(base_caps, covariance, policy)
 
-    result = _solve_once(dataset, included_ids, returns, robust_mean, covariance, current, working_caps, policy)
+    result = _solve_once(
+        dataset, included_ids, returns, robust_mean, covariance, current, working_caps, policy
+    )
     if policy.max_strategy_risk_contribution is None:
         return result
 
@@ -505,7 +518,9 @@ def _solve_candidate(
                 break
             next_caps = feasible_caps
         working_caps = next_caps
-        result = _solve_once(dataset, included_ids, returns, robust_mean, covariance, current, working_caps, policy)
+        result = _solve_once(
+            dataset, included_ids, returns, robust_mean, covariance, current, working_caps, policy
+        )
 
     final_rc = _risk_contributions(result.weights, covariance)
     meta = {
@@ -576,7 +591,10 @@ def _audit(
         violations.append("FAMILY_EXCLUSIVITY_VIOLATED")
     risk_audit_extra: dict[str, object] = {}
     if (
-        (policy.max_strategy_annual_vol_budget is not None or policy.max_strategy_risk_contribution is not None)
+        (
+            policy.max_strategy_annual_vol_budget is not None
+            or policy.max_strategy_risk_contribution is not None
+        )
         and len(included_ids) > 0
         and float(weights.sum()) > policy.selection_epsilon
     ):
@@ -828,7 +846,9 @@ class StrategyBudgetModel:
             for sid in dataset.strategy_ids
         }
         for group, cap in sorted(budget_policy.style_group_max_allocations.items()):
-            members = [sid for sid in dataset.strategy_ids if group in dataset.metadata[sid].role.style_groups]
+            members = [
+                sid for sid in dataset.strategy_ids if group in dataset.metadata[sid].role.style_groups
+            ]
             group_total = sum(raw_weights[sid] for sid in members)
             if group_total > cap and group_total > 0.0:
                 scale = cap / group_total

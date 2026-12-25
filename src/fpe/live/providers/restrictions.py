@@ -26,7 +26,9 @@ def _parse_datetime(value: Any, field_name: str) -> datetime:
 def load_trading_restrictions(path: Path) -> TradingRestrictions:
     raw = load_yaml_mapping(path)
     if raw.get("schema_version") not in ("trading_restrictions/1.0", "trading_restrictions/2.0"):
-        raise ContractError("trading restrictions must use trading_restrictions/1.0 or trading_restrictions/2.0")
+        raise ContractError(
+            "trading restrictions must use trading_restrictions/1.0 or trading_restrictions/2.0"
+        )
     per_symbol = {}
     for item in raw.get("per_symbol") or []:
         symbol = str(item["symbol"])
@@ -68,7 +70,9 @@ class TradingRestrictionsProvider:
         raw = load_yaml_mapping(path)
         schema_version = raw.get("schema_version")
         if schema_version not in ("trading_restrictions/1.0", "trading_restrictions/2.0"):
-            raise ContractError("trading restrictions must use trading_restrictions/1.0 or trading_restrictions/2.0")
+            raise ContractError(
+                "trading restrictions must use trading_restrictions/1.0 or trading_restrictions/2.0"
+            )
         return SnapshotHeader(
             schema_version=str(schema_version),
             source_id=f"trading_restrictions:{ref.name}",
