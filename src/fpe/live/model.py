@@ -437,6 +437,40 @@ class StockTargetModel:
                         ),
                     ),
                 )
+            if release.approved_presets and row.extensions.get("preset") is not None:
+                preset = str(row.extensions["preset"])
+                if preset not in release.approved_presets:
+                    return ValidationResult(
+                        ok=False,
+                        diagnostics=(
+                            make_diagnostic(
+                                DiagnosticCode.DATA_QUALITY_BLOCKED,
+                                component_id=_COMPONENT_ID,
+                                message=(
+                                    f"alpha row for {row.strategy_id} uses unapproved preset "
+                                    f"{preset!r} (approved: {release.approved_presets})"
+                                ),
+                                severity=Severity.BLOCK,
+                            ),
+                        ),
+                    )
+            if release.weights_sha256 is not None and row.extensions.get("weights_sha256") is not None:
+                weights_sha = str(row.extensions["weights_sha256"])
+                if weights_sha != release.weights_sha256:
+                    return ValidationResult(
+                        ok=False,
+                        diagnostics=(
+                            make_diagnostic(
+                                DiagnosticCode.DATA_QUALITY_BLOCKED,
+                                component_id=_COMPONENT_ID,
+                                message=(
+                                    f"alpha row for {row.strategy_id} has weights_sha256 {weights_sha!r}, "
+                                    f"expected approved {release.weights_sha256!r}"
+                                ),
+                                severity=Severity.BLOCK,
+                            ),
+                        ),
+                    )
             if row.valid_until is not None and row.valid_until < context.decision_at:
                 return ValidationResult(
                     ok=False,

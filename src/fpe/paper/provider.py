@@ -1,7 +1,6 @@
 # pyright: reportGeneralTypeIssues=false, reportAttributeAccessIssue=false, reportArgumentType=false
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -12,6 +11,7 @@ import pandas as pd
 from fpe.core.contracts import RunContext
 from fpe.core.errors import ContractError, DataBlocked
 from fpe.core.hashing import sha256_file, sha256_json
+from fpe.core.json_io import loads_strict_json
 from fpe.core.policy import StrategyBudgetPolicy
 from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import SnapshotHeader
@@ -161,7 +161,7 @@ def load_strategy_dataset(
     if frame.duplicated(["strategy_id", "trade_date"]).any():
         raise DataBlocked("standalone PnL has duplicate strategy/date rows")
 
-    specs_raw = json.loads(specs_path.read_text(encoding="utf-8"))
+    specs_raw = loads_strict_json(specs_path.read_text(encoding="utf-8"))
     if specs_raw.get("schema_version") != "runtime_specs/1.0":
         raise ContractError("runtime_specs.json must use runtime_specs/1.0")
     specs = specs_raw.get("specs") or {}

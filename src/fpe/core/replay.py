@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from fpe.core.errors import ContractError, InfrastructureError
 from fpe.core.hashing import sha256_file
+from fpe.core.json_io import loads_strict_json
 from fpe.core.orchestrator import optimize
 
 
@@ -15,7 +15,7 @@ def replay(run_id: str, publish_root: str | Path) -> dict[str, Any]:
     resolved_spec_path = run_path / "request" / "resolved_run_spec.yaml"
     if not manifest_path.is_file() or not resolved_spec_path.is_file():
         raise InfrastructureError(f"run is missing manifest or resolved RunSpec: {run_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = loads_strict_json(manifest_path.read_text(encoding="utf-8"))
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict):
         raise ContractError("run manifest artifacts must be a mapping")

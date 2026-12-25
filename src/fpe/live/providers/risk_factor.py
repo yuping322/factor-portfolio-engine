@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -8,6 +7,7 @@ from typing import Any, Mapping
 from fpe.core.contracts import RiskModelSnapshot, RunContext
 from fpe.core.errors import ContractError
 from fpe.core.hashing import sha256_file
+from fpe.core.json_io import loads_strict_json
 from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import SnapshotHeader
 
@@ -24,7 +24,7 @@ def _parse_datetime(value: Any, field_name: str) -> datetime:
 
 
 def load_risk_model(path: Path) -> RiskModelSnapshot:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = loads_strict_json(path.read_text(encoding="utf-8"))
     if raw.get("schema_version") not in ("risk_model/1.0", "risk_model/2.0"):
         raise ContractError("risk model must use risk_model/1.0 or risk_model/2.0")
     return RiskModelSnapshot(
@@ -48,7 +48,7 @@ class RiskModelProvider:
 
     def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
         path = ref.primary_path
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = loads_strict_json(path.read_text(encoding="utf-8"))
         schema_version = raw.get("schema_version")
         if schema_version not in ("risk_model/1.0", "risk_model/2.0"):
             raise ContractError("risk model must use risk_model/1.0 or risk_model/2.0")

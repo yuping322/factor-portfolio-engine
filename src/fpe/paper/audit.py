@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Mapping
 
 from fpe.core.contracts import AuditResult
+from fpe.core.json_io import loads_strict_json
 from fpe.core.policy import StrategyBudgetPolicy
 from fpe.core.yaml_io import load_yaml_mapping
 
@@ -27,7 +27,7 @@ def independent_audit_strategy_budget(
     fpe.providers.strategy.short_alpha_bundle, and does not accept a
     StrategyDataset — only the raw files and the already-compiled Policy.
     """
-    specs_raw = json.loads((bundle_dir / "runtime_specs.json").read_text(encoding="utf-8"))
+    specs_raw = loads_strict_json((bundle_dir / "runtime_specs.json").read_text(encoding="utf-8"))
     specs: Mapping[str, Any] = specs_raw.get("specs") or {}
     role_raw = load_yaml_mapping(role_evidence_path)
     roles: dict[str, Mapping[str, Any]] = {
