@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import os
-
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -91,7 +90,11 @@ def main() -> None:
         {
             "schema_version": "admission_config/1.1",
             "mode": "paper_daily",
-            "data": {"provider": os.environ.get("SAA_DATA_PROVIDER", "qdata"), "root": "data", "strict": True},
+            "data": {
+                "provider": os.environ.get("SAA_DATA_PROVIDER", "qdata"),
+                "root": "data",
+                "strict": True,
+            },
             "run": {"run_id": "demo_base", "start": "2021-01-01", "end": "2026-08-31"},
             "strategies": [
                 {
