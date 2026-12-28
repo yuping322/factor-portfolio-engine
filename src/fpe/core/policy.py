@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
@@ -116,11 +117,15 @@ def _compile_fallback_ladder(raw: Any) -> tuple[FallbackStage, ...]:
             direction = _TIGHTEN_DIRECTION.get(str(key))
             if direction is None:
                 raise PolicyError(f"unsupported fallback override key: {key}")
+            if isinstance(value, bool) or value is None:
+                raise PolicyError(f"fallback override {key} must be a finite number")
             numeric = float(value)
+            if not math.isfinite(numeric):
+                raise PolicyError(f"fallback override {key} must be finite, got {numeric}")
             if direction == "min_1" and numeric < 1.0:
                 raise PolicyError(f"fallback override {key} must tighten (>= 1.0), got {numeric}")
-            if direction == "max_1" and numeric > 1.0:
-                raise PolicyError(f"fallback override {key} must tighten (<= 1.0), got {numeric}")
+            if direction == "max_1" and not (0.0 <= numeric <= 1.0):
+                raise PolicyError(f"fallback override {key} must tighten in [0.0, 1.0], got {numeric}")
             overrides[str(key)] = numeric
         trade_direction = item.get("trade_direction")
         if trade_direction is not None and trade_direction != "RISK_REDUCING_ONLY":
@@ -155,8 +160,8 @@ def _compile_audit_tolerance(raw: Mapping[str, Any], solver_eps: float | None) -
     # convergence tolerance (SLSQP ~1e-10, OSQP ~1e-6), so solver noise never
     # reads as an audit violation while still catching real constraint breaches.
     absolute = float(raw.get("absolute", 1e-5))
-    if absolute <= 0:
-        raise PolicyError("audit_tolerance.absolute must be positive")
+    if not math.isfinite(absolute) or absolute <= 0:
+        raise PolicyError("audit_tolerance.absolute must be finite and positive")
     if solver_eps is not None and absolute <= solver_eps:
         raise PolicyError(
             f"audit_tolerance.absolute ({absolute}) must exceed the solver's own tolerance "
@@ -168,8 +173,8 @@ def _compile_audit_tolerance(raw: Mapping[str, Any], solver_eps: float | None) -
 def _compile_decision_precision(raw: Mapping[str, Any]) -> DecisionPrecision:
     weight = float(raw.get("weight", 1e-8))
     money = float(raw.get("money", 1e-6))
-    if weight <= 0 or money <= 0:
-        raise PolicyError("decision_precision values must be positive")
+    if not math.isfinite(weight) or not math.isfinite(money) or weight <= 0 or money <= 0:
+        raise PolicyError("decision_precision values must be finite and positive")
     return DecisionPrecision(weight=weight, money=money)
 
 
@@ -340,8 +345,8 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     if values["annualization"] <= 0:
         raise PolicyError("annualization must be positive")
     for name in ("risk_aversion", "tail_aversion", "weight_change_penalty", "uncertainty_penalty"):
-        if values[name] < 0:
-            raise PolicyError(f"{name} must be non-negative")
+        if not math.isfinite(values[name]) or values[name] < 0:
+            raise PolicyError(f"{name} must be finite and non-negative")
     if not 0 <= values["covariance_shrinkage"] <= 1:
         raise PolicyError("covariance_shrinkage must be in [0, 1]")
     if not 0.5 < values["cvar_alpha"] < 1:
@@ -404,6 +409,10 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         normalized["max_strategy_risk_contribution"] = max_rc_cap
     if normalized["solver"]["method"] not in {"SLSQP", "CLARABEL"}:
         raise PolicyError("strategy_budget supports only SLSQP or CLARABEL solver adapters")
+    if normalized["solver"]["max_iterations"] <= 0:
+        raise PolicyError("solver.max_iterations must be positive")
+    if not math.isfinite(normalized["solver"]["tolerance"]) or normalized["solver"]["tolerance"] <= 0:
+        raise PolicyError("solver.tolerance must be finite and positive")
     return StrategyBudgetPolicy(
         schema_version="portfolio_policy/1.0",
         decision_level=decision_level,
@@ -522,11 +531,11 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
         ("uncertainty_penalty", uncertainty_penalty),
         ("turnover_penalty", turnover_penalty),
     ):
-        if value < 0:
-            raise PolicyError(f"{name} must be non-negative")
-    if correlation_inflation < 1.0:
+        if not math.isfinite(value) or value < 0:
+            raise PolicyError(f"{name} must be finite and non-negative")
+    if not math.isfinite(correlation_inflation) or correlation_inflation < 1.0:
         raise PolicyError(
-            "correlation_inflation must be >= 1.0 (it can only widen, never narrow, uncertainty)"
+            "correlation_inflation must be finite and >= 1.0 (it can only widen, never narrow, uncertainty)"
         )
 
     min_cash = float(constraints.get("min_cash", 0.2))
@@ -548,8 +557,10 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
 
     raw_style_limit = constraints.get("style_exposure_limit")
     style_exposure_limit = float(raw_style_limit) if raw_style_limit is not None else None
-    if style_exposure_limit is not None and style_exposure_limit < 0.0:
-        raise PolicyError("style_exposure_limit must be non-negative")
+    if style_exposure_limit is not None and (
+        not math.isfinite(style_exposure_limit) or style_exposure_limit < 0.0
+    ):
+        raise PolicyError("style_exposure_limit must be finite and non-negative")
 
     horizon_merge_mode = str(raw.get("horizon_merge_mode", "SELECT_NEAREST"))
     if horizon_merge_mode not in _ALLOWED_HORIZON_MERGE_MODES:
@@ -566,11 +577,20 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
     backend = str(solver_raw.get("backend", "CLARABEL"))
     if backend not in _ALLOWED_SOLVER_BACKENDS:
         raise PolicyError(f"unsupported solver backend: {backend}")
+    st_max_iter = int(solver_raw.get("max_iterations", 20000))
+    st_eps_abs = float(solver_raw.get("eps_abs", 1e-6))
+    st_eps_rel = float(solver_raw.get("eps_rel", 1e-6))
+    if st_max_iter <= 0:
+        raise PolicyError("solver.max_iterations must be positive")
+    if not math.isfinite(st_eps_abs) or st_eps_abs <= 0:
+        raise PolicyError("solver.eps_abs must be finite and positive")
+    if not math.isfinite(st_eps_rel) or st_eps_rel <= 0:
+        raise PolicyError("solver.eps_rel must be finite and positive")
     solver = StockTargetSolverPolicy(
         backend=backend,
-        max_iterations=int(solver_raw.get("max_iterations", 20000)),
-        eps_abs=float(solver_raw.get("eps_abs", 1e-6)),
-        eps_rel=float(solver_raw.get("eps_rel", 1e-6)),
+        max_iterations=st_max_iter,
+        eps_abs=st_eps_abs,
+        eps_rel=st_eps_rel,
     )
 
     normalized: dict[str, Any] = {

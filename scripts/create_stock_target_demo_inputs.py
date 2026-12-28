@@ -67,7 +67,7 @@ def main() -> None:
                 {
                     "strategy_id": strategy_id,
                     "strategy_version": "v1",
-                    "model_sha256": f"{strategy_id}sha",
+                    "model_sha256": f"{strategy_id.replace('_', '')}sha",
                     "symbol": symbol,
                     "horizon": "5D",
                     "expected_return": float(expected_return),

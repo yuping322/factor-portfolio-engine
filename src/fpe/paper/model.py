@@ -45,10 +45,19 @@ class _CandidateResult:
     daily_cvar: float
 
 
+def _quantize_floor(value: float, precision: float) -> float:
+    q = quantize_float(value, precision)
+    if q > value + 1e-15:
+        q = quantize_float(q - precision, precision)
+    return max(0.0, q)
+
+
 def _risk_inputs(returns: np.ndarray, policy: StrategyBudgetPolicy) -> tuple[np.ndarray, np.ndarray]:
     n_obs = returns.shape[0]
     if n_obs < 5:
         raise ModelBlocked("at least five observations are required for strategy risk estimation")
+    if not np.isfinite(returns).all():
+        raise DataBlocked("strategy return matrix contains non-finite values")
     mean = returns.mean(axis=0)
     sample_std = returns.std(axis=0, ddof=1)
     robust_mean = mean - policy.uncertainty_penalty * sample_std / math.sqrt(n_obs)
@@ -358,12 +367,19 @@ def _solve_once(
             raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {exc}") from exc
         if prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or q_var.value is None:
             raise SolverFailure(f"CLARABEL failed for family candidate {included_ids}: {prob.status}")
-        q = np.round(np.clip(np.asarray(q_var.value, dtype=float), 0.0, None), 12)
+        raw_q = np.asarray(q_var.value, dtype=float)
+        if not np.isfinite(raw_q).all():
+            raise SolverFailure(f"CLARABEL returned non-finite weights for family candidate {included_ids}")
+        if prob.value is None:
+            raise SolverFailure(f"CLARABEL returned no objective value for family candidate {included_ids}")
+        obj_value = float(np.asarray(prob.value, dtype=float).item())
+        if not math.isfinite(obj_value):
+            raise SolverFailure(
+                f"CLARABEL returned non-finite objective value for family candidate {included_ids}"
+            )
+        q = np.round(np.clip(raw_q, 0.0, None), 12)
         q[q < policy.selection_epsilon] = 0.0
         portfolio_returns = returns @ q
-        obj_value = (
-            float(np.asarray(prob.value, dtype=float).item()) if prob.value is not None else float("nan")
-        )
         return _CandidateResult(
             included_ids=included_ids,
             weights=q,
@@ -439,15 +455,18 @@ def _solve_once(
             "disp": False,
         },
     )
-    if not result.success:
+    if not result.success or result.x is None or not np.isfinite(result.x).all():
         raise SolverFailure(f"SLSQP failed for family candidate {included_ids}: {result.message}")
-    q = np.round(np.asarray(result.x[q_slice], dtype=float), 12)
+    obj_value = float(objective(result.x))
+    if not math.isfinite(obj_value):
+        raise SolverFailure(f"SLSQP returned non-finite objective value for family candidate {included_ids}")
+    q = np.round(np.clip(np.asarray(result.x[q_slice], dtype=float), 0.0, None), 12)
     q[q < policy.selection_epsilon] = 0.0
     portfolio_returns = returns @ q
     return _CandidateResult(
         included_ids=included_ids,
         weights=q,
-        objective=float(objective(result.x)),
+        objective=obj_value,
         solver_metadata={
             "method": policy.solver.method,
             "success": bool(result.success),
@@ -722,8 +741,34 @@ class StrategyBudgetModel:
 
         precision = policy.decision_precision.weight
         quantized_weights = np.asarray(
-            [quantize_float(float(w), precision) for w in best.weights], dtype=float
+            [
+                min(
+                    quantize_float(float(w), precision),
+                    _quantize_floor(effective_caps[sid], precision),
+                )
+                if quantize_float(float(w), precision) > effective_caps[sid] + 1e-15
+                and float(w) <= effective_caps[sid] + policy.audit_tolerance.absolute
+                else quantize_float(float(w), precision)
+                for sid, w in zip(best.included_ids, best.weights, strict=True)
+            ],
+            dtype=float,
         )
+        # Absorb pure quantization drift above max_total_allocation (<= n * precision)
+        excess = float(quantized_weights.sum()) - budget_policy.max_total_allocation
+        if 0.0 < excess <= len(best.included_ids) * precision:
+            for idx in np.argsort(-quantized_weights):
+                if excess <= 1e-15:
+                    break
+                if quantized_weights[idx] >= precision - 1e-15:
+                    steps = min(
+                        int(math.floor((float(quantized_weights[idx]) + 1e-15) / precision)),
+                        int(math.ceil((excess - 1e-15) / precision)),
+                    )
+                    if steps > 0:
+                        quantized_weights[idx] = quantize_float(
+                            float(quantized_weights[idx]) - steps * precision, precision
+                        )
+                        excess = float(quantized_weights.sum()) - budget_policy.max_total_allocation
         best = replace(best, weights=quantized_weights)
 
         audit = _audit(dataset, best.included_ids, best.weights, budget_policy, effective_caps=effective_caps)
@@ -841,10 +886,39 @@ class StrategyBudgetModel:
         else:
             raise ModelBlocked(f"StrategyBudgetModel has no fallback_solution for objective {objective!r}")
 
+        base_caps_arr = np.asarray([effective_caps[sid] for sid in dataset.strategy_ids], dtype=float)
+        if budget_policy.max_strategy_annual_vol_budget is not None and len(dataset.strategy_ids) > 0:
+            _, full_cov = _risk_inputs(np.asarray(dataset.returns, dtype=float), budget_policy)
+            vol_caps_arr = _volatility_tightened_caps(base_caps_arr, full_cov, budget_policy)
+            fb_caps = {sid: float(cap) for sid, cap in zip(dataset.strategy_ids, vol_caps_arr, strict=True)}
+        else:
+            fb_caps = dict(effective_caps)
+
         raw_weights = {
-            sid: min(max(dataset.metadata[sid].current_weight, 0.0), effective_caps[sid]) * factor
+            sid: min(max(dataset.metadata[sid].current_weight, 0.0), fb_caps[sid]) * factor
             for sid in dataset.strategy_ids
         }
+        # Enforce family exclusivity deterministically: keep only highest-weight member per family
+        by_family: dict[str, list[str]] = {}
+        for sid in dataset.strategy_ids:
+            fam = dataset.metadata[sid].family_id
+            if fam and raw_weights[sid] > budget_policy.selection_epsilon:
+                by_family.setdefault(fam, []).append(sid)
+        for fam, members in sorted(by_family.items()):
+            if len(members) > 1:
+                winner = sorted(members, key=lambda s: (-raw_weights[s], s))[0]
+                for sid in members:
+                    if sid != winner:
+                        raw_weights[sid] = 0.0
+        for role, cap in sorted(budget_policy.role_max_allocations.items()):
+            members = [
+                sid for sid in dataset.strategy_ids if role in dataset.metadata[sid].role.qualified_functions
+            ]
+            role_total = sum(raw_weights[sid] for sid in members)
+            if role_total > cap and role_total > 0.0:
+                scale = cap / role_total
+                for sid in members:
+                    raw_weights[sid] *= scale
         for group, cap in sorted(budget_policy.style_group_max_allocations.items()):
             members = [
                 sid for sid in dataset.strategy_ids if group in dataset.metadata[sid].role.style_groups
@@ -861,7 +935,7 @@ class StrategyBudgetModel:
 
         allocations: list[AllocationRow] = []
         for sid in dataset.strategy_ids:
-            weight = quantize_float(raw_weights[sid], precision)
+            weight = _quantize_floor(raw_weights[sid], precision)
             selected = weight > budget_policy.selection_epsilon
             meta = dataset.metadata[sid]
             allocations.append(

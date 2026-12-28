@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -54,6 +55,9 @@ def independent_audit_strategy_budget(
     for row in allocations:
         sid = str(row["strategy_id"])
         weight = float(row["allocation"])
+        if not math.isfinite(weight):
+            violations.append(f"NON_FINITE_WEIGHT:{sid}")
+            continue
         total += weight
         if weight < -tolerance:
             violations.append(f"NEGATIVE_WEIGHT:{sid}")

@@ -149,6 +149,8 @@ def load_strategy_dataset(
     frame[policy.return_column] = pd.to_numeric(frame[policy.return_column], errors="coerce")
     if frame["trade_date"].isna().any() or frame[policy.return_column].isna().any():
         raise DataBlocked("standalone PnL contains invalid dates or returns")
+    if not np.isfinite(frame[policy.return_column].to_numpy(dtype=float)).all():
+        raise DataBlocked("standalone PnL contains non-finite returns (Inf/-Inf)")
     if bool((frame["trade_date"].dt.date > known_at_cutoff.date()).any()):
         raise DataBlocked("standalone PnL contains trade dates after known_at_cutoff")
     if "known_at" in frame.columns:
@@ -260,7 +262,12 @@ class ShortAlphaStrategyInputsProvider:
         known_at_raw = raw.get("known_at")
         if not known_at_raw:
             raise ContractError("role evidence requires a timezone-aware known_at")
-        known_at = datetime.fromisoformat(str(known_at_raw).replace("Z", "+00:00"))
+        try:
+            known_at = datetime.fromisoformat(str(known_at_raw).replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ContractError("role evidence known_at must be an ISO-8601 datetime") from exc
+        if known_at.tzinfo is None:
+            raise ContractError("role evidence known_at must include a timezone")
         # Combined hash over every file backing this named input (not just
         # role_evidence), keyed by a stable logical name (never an absolute
         # path) so the same content hashes identically whether read from the

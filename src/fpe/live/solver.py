@@ -1,6 +1,7 @@
 # pyright: reportGeneralTypeIssues=false, reportAttributeAccessIssue=false, reportArgumentType=false
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -122,8 +123,14 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
             raise SolverFailure(f"non-finite scalar in problem data '{scalar_name}'")
     if float(data.buy_tax) < 0.0 or float(data.sell_tax) < 0.0:
         raise SolverFailure("tax rates in problem data must be non-negative")
+    if float(data.max_total_allocation) < 0.0 or float(data.max_turnover) < 0.0:
+        raise SolverFailure("max_total_allocation and max_turnover must be non-negative")
 
     for nonneg_name, nonneg_val in (
+        ("current", data.current),
+        ("sellable", data.sellable),
+        ("caps", data.caps),
+        ("participation_cap", data.participation_cap),
         ("specific_variance", data.specific_variance),
         ("quad_cost", data.quad_cost),
         ("composite_variance", data.composite_variance),
@@ -294,14 +301,21 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         solve_kwargs["tol_gap_rel"] = policy.solver.eps_rel
         solve_kwargs["tol_feas"] = policy.solver.eps_abs
     try:
-        problem.solve(**solve_kwargs)
-    except (cp.error.SolverError, cp.error.DCPError, ValueError) as exc:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="Solution may be inaccurate.*", category=UserWarning)
+            problem.solve(**solve_kwargs)
+    except (cp.error.SolverError, cp.error.DCPError, ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
         raise SolverFailure(f"CVXPY solver raised: {exc}") from exc
 
     if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
         raise SolverFailure(f"stock target solve failed with status {problem.status}")
     if x.value is None:
         raise SolverFailure("solver reported success but returned no solution")
+    weights_arr = np.asarray(x.value, dtype=float)
+    if not np.isfinite(weights_arr).all():
+        raise SolverFailure("solver returned non-finite weights")
+    if problem.value is None or not np.isfinite(float(problem.value)):
+        raise SolverFailure("solver returned non-finite objective value")
 
     dual_values: dict[str, Any] = {
         constraint_name: constraint.dual_value
@@ -316,7 +330,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
             dual_values[name] = constraint.dual_value
 
     return SolveOutcome(
-        weights=np.asarray(x.value, dtype=float),
+        weights=weights_arr,
         status=str(problem.status),
         objective_value=float(problem.value),
         solver_name=policy.solver.backend,

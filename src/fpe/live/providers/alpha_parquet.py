@@ -44,6 +44,8 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
 
     rows: list[AlphaRow] = []
     for record in frame.to_dict(orient="records"):
+        if pd.isna(record["as_of"]) or pd.isna(record["known_at"]):
+            raise DataBlocked("alpha snapshot contains missing as_of or known_at timestamps")
         as_of = pd.Timestamp(record["as_of"]).to_pydatetime()
         known_at = pd.Timestamp(record["known_at"]).to_pydatetime()
         valid_until_raw = record.get("valid_until")
@@ -62,6 +64,11 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
         )
         htd_value = record.get("horizon_trading_days")
         horizon_trading_days = float(htd_value) if htd_value is not None and pd.notna(htd_value) else None
+        extensions: dict[str, Any] = {}
+        for ext_key in ("preset", "weights_sha256"):
+            ext_val = record.get(ext_key)
+            if ext_val is not None and pd.notna(ext_val):
+                extensions[ext_key] = str(ext_val)
         row = AlphaRow(
             strategy_id=str(record["strategy_id"]),
             strategy_version=str(record["strategy_version"]),
@@ -79,6 +86,7 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
             valid_until=valid_until,
             raw_score=raw_score,
             horizon_trading_days=horizon_trading_days,
+            extensions=extensions,
         )
         if row.known_at > known_at_cutoff:
             raise DataBlocked(
@@ -98,10 +106,17 @@ class AlphaSnapshotProvider:
 
     def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
         path = ref.primary_path
+        if not path.is_file():
+            raise DataBlocked(f"alpha snapshot file not found: {path}")
         # Column-pruned read: cheaper than a full load, though not free —
         # a production AlphaSnapshot would carry a small separate manifest
         # with pre-declared bounds instead of requiring any Parquet scan.
-        bounds = pd.read_parquet(path, columns=["as_of", "known_at"])
+        try:
+            bounds = pd.read_parquet(path, columns=["as_of", "known_at"])
+        except (KeyError, ValueError, OSError) as exc:
+            raise DataBlocked(
+                f"alpha snapshot missing required timestamp columns (as_of, known_at): {exc}"
+            ) from exc
         if bounds.empty:
             raise DataBlocked("alpha snapshot contains no rows")
         raw_as_of = bounds["as_of"].max()

@@ -172,10 +172,7 @@ def _build_problem_data(
         restriction = restrictions.for_symbol(symbol)
         buy_allowed[i] = restriction.buy_allowed
         sell_allowed[i] = restriction.sell_allowed
-        try:
-            cost_params = cost_model.params_for(symbol)
-        except Exception:  # noqa: BLE001 - fall back to a conservative zero-ADV block below
-            cost_params = None
+        cost_params = cost_model.per_symbol.get(symbol, cost_model.default_params)
         if cost_params is not None:
             linear_cost[i] = cost_model.commission_rate + cost_params.spread_bps / 1e4
             adv = max(cost_params.adv_currency, 1.0)
@@ -352,6 +349,20 @@ def _self_audit(
         "total_turnover": float(turnover.sum()),
         **audit_extra,
     }
+
+
+def _quantize_floor(value: float, precision: float) -> float:
+    q = quantize_float(value, precision)
+    if q > value + 1e-15:
+        q = quantize_float(q - precision, precision)
+    return max(0.0, q)
+
+
+def _quantize_ceil(value: float, precision: float) -> float:
+    q = quantize_float(value, precision)
+    if q < value - 1e-15:
+        q = quantize_float(q + precision, precision)
+    return max(0.0, q)
 
 
 class StockTargetModel:
@@ -565,37 +576,93 @@ class StockTargetModel:
         precision = policy.decision_precision.weight
         tol = policy.audit_tolerance.absolute
         raw_weights = np.asarray(outcome.weights, dtype=float).copy()
+        weights = np.zeros(len(universe), dtype=float)
+        min_bounds = np.zeros(len(universe), dtype=float)
         for i in range(len(universe)):
             w = float(raw_weights[i])
             cur = float(data.current[i])
+            cap = float(data.caps[i])
+            part = float(data.participation_cap[i])
             if -tol <= w < 0.0:
                 w = 0.0
             if not data.buy_allowed[i] and 0.0 < w - cur <= tol:
                 w = cur
             if not data.sell_allowed[i] and 0.0 < cur - w <= tol:
                 w = cur
-            if 0.0 < w - float(data.caps[i]) <= tol:
-                w = float(data.caps[i])
+            if 0.0 < w - cap <= tol:
+                w = cap
             min_sellable_w = max(0.0, cur - float(data.sellable[i]))
             if 0.0 < min_sellable_w - w <= tol:
                 w = min_sellable_w
-            raw_weights[i] = w
-        weights = np.asarray([quantize_float(float(w), precision) for w in raw_weights])
-        step = 10.0 ** (-precision)
+            min_part_w = max(0.0, cur - part)
+            if 0.0 < min_part_w - w <= tol:
+                w = min_part_w
+            max_part_w = cur + part
+            if 0.0 < w - max_part_w <= tol:
+                w = max_part_w
+
+            min_w = cur if not data.sell_allowed[i] else max(0.0, min_sellable_w, min_part_w)
+            max_w = cur if not data.buy_allowed[i] else min(cap, max_part_w)
+            min_bounds[i] = min_w
+
+            if abs(w - cur) <= 1e-15 and (not data.buy_allowed[i] or not data.sell_allowed[i]):
+                q = quantize_float(cur, precision)
+                if (not data.buy_allowed[i] and q > cur + tol) or (
+                    not data.sell_allowed[i] and q < cur - tol
+                ):
+                    q = cur
+                weights[i] = q
+            else:
+                q = quantize_float(w, precision)
+                if w <= max_w + 1e-15 and q > max_w + 1e-15:
+                    q_down = _quantize_floor(max_w, precision)
+                    if q_down >= min_w - 1e-15:
+                        q = q_down
+                if w >= min_w - 1e-15 and q < min_w - 1e-15:
+                    q_up = _quantize_ceil(min_w, precision)
+                    if q_up <= max_w + 1e-15:
+                        q = q_up
+                weights[i] = q
+
+        step = precision
         excess = float(weights.sum()) - data.max_total_allocation
-        # Only absorb pure quantization rounding drift (<= n * step / 2); genuine violations still fail audit.
+        # Only absorb pure quantization rounding drift (<= n * step); genuine violations still fail audit.
         if 0.0 < excess <= len(universe) * step:
-            order = np.argsort(-weights)
-            for idx in order:
-                if excess <= 0.0:
+            # Pass 1: trim buys (weights > current) first — reduces turnover instead of increasing it.
+            buy_indices = [
+                int(idx) for idx in np.argsort(-weights) if weights[idx] > data.current[idx] + 1e-15
+            ]
+            for idx in buy_indices:
+                if excess <= 1e-15:
                     break
                 cur = float(data.current[idx])
-                min_w = cur if not data.sell_allowed[idx] else max(0.0, cur - float(data.sellable[idx]))
-                avail = float(weights[idx]) - min_w
-                if avail >= step - 1e-12:
-                    trim = min(avail, math.ceil(excess / step) * step)
-                    weights[idx] = quantize_float(float(weights[idx]) - trim, precision)
-                    excess = float(weights.sum()) - data.max_total_allocation
+                floor_w = max(cur, float(min_bounds[idx]))
+                avail = float(weights[idx]) - floor_w
+                if avail >= step - 1e-15:
+                    steps_to_trim = min(
+                        int(math.floor((avail + 1e-15) / step)), int(math.ceil((excess - 1e-15) / step))
+                    )
+                    if steps_to_trim > 0:
+                        weights[idx] = quantize_float(float(weights[idx]) - steps_to_trim * step, precision)
+                        excess = float(weights.sum()) - data.max_total_allocation
+            # Pass 2: if still above max_total_allocation, trim held positions within remaining turnover budget.
+            if excess > 1e-15:
+                rem_turnover = max(0.0, data.max_turnover - float(np.abs(weights - data.current).sum()))
+                for idx in np.argsort(-weights):
+                    if excess <= 1e-15 or rem_turnover < step - 1e-15:
+                        break
+                    avail = min(float(weights[idx]) - float(min_bounds[idx]), rem_turnover)
+                    if avail >= step - 1e-15:
+                        steps_to_trim = min(
+                            int(math.floor((avail + 1e-15) / step)), int(math.ceil((excess - 1e-15) / step))
+                        )
+                        if steps_to_trim > 0:
+                            trim_amt = steps_to_trim * step
+                            weights[idx] = quantize_float(float(weights[idx]) - trim_amt, precision)
+                            rem_turnover = max(
+                                0.0, data.max_turnover - float(np.abs(weights - data.current).sum())
+                            )
+                            excess = float(weights.sum()) - data.max_total_allocation
         audit = _self_audit(weights, data, tolerance=tol)
 
         rows = []
@@ -750,12 +817,24 @@ class StockTargetModel:
         if total_reduction > data.max_turnover and total_reduction > 0.0:
             reductions *= data.max_turnover / total_reduction
 
+        tol = policy.audit_tolerance.absolute
         rows = []
         target_deltas: dict[str, float] = {}
         weights = np.zeros(len(universe))
         for i, symbol in enumerate(universe):
             current = float(data.current[i])
-            target = quantize_float(max(0.0, current - float(reductions[i])), precision)
+            red = float(reductions[i])
+            if red <= 0.0:
+                q_cur = quantize_float(current, precision)
+                if (not data.buy_allowed[i] and q_cur > current + tol) or (
+                    not data.sell_allowed[i] and q_cur < current - tol
+                ):
+                    target = current
+                else:
+                    target = q_cur
+            else:
+                raw_target = max(0.0, current - red)
+                target = min(current, _quantize_ceil(raw_target, precision))
             weights[i] = target
             delta = target - current
             target_deltas[symbol] = delta

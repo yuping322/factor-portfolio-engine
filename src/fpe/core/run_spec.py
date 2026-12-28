@@ -220,9 +220,12 @@ def load_run_spec(path: Path) -> RunSpec:
         raise ContractError("valid_from must be an ISO date") from exc
     if valid_from < decision_at.date():
         raise ContractError("valid_from must not be before decision_at date")
+    run_id = str(raw.get("run_id", "")).strip()
+    if not run_id:
+        raise ContractError("run_id must be a non-empty string")
     publish_root = resolved_from(source_path, str(raw.get("publish_root", "runs")))
     context = RunContext(
-        run_id=str(raw.get("run_id", "")),
+        run_id=run_id,
         decision_at=decision_at,
         known_at_cutoff=known_at_cutoff,
         decision_level=level,

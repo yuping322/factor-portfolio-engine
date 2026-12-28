@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -77,6 +78,12 @@ def independent_audit_stock_target(
         symbol = str(row["symbol"])
         weight = float(row["target_weight"])
         reported_current = float(row["current_weight"])
+        if not math.isfinite(weight):
+            violations.append(f"NON_FINITE_WEIGHT:{symbol}")
+            continue
+        if not math.isfinite(reported_current):
+            violations.append(f"CURRENT_WEIGHT_MISMATCH:{symbol}")
+            continue
         current = effective_weights.get(symbol, 0.0)
         if abs(reported_current - current) > tolerance:
             violations.append(f"CURRENT_WEIGHT_MISMATCH:{symbol}")
