@@ -347,3 +347,18 @@ def test_fpe33_cli_print_rejects_nan() -> None:
     """CLI JSON serializer must fail fast on NaN/Inf rather than emitting invalid JSON."""
     with pytest.raises(ValueError):
         _print({"value": float("nan")})
+
+
+def test_portfolio_numeric_overflow_is_a_contract_error(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path / "overflow.yaml",
+        {
+            "schema_version": "portfolio_state/1.0",
+            "as_of": "2026-09-02T00:00:00+00:00",
+            "known_at": "2026-09-02T00:00:00+00:00",
+            "nav": 10**400,
+            "cash": 100.0,
+        },
+    )
+    with pytest.raises(ContractError, match="nav"):
+        load_portfolio_state(path)

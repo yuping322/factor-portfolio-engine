@@ -10,15 +10,7 @@ from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import SnapshotHeader
 from fpe.core.temporal import parse_datetime as _parse_datetime
 from fpe.core.yaml_io import load_yaml_mapping
-
-
-def _as_float(value: Any, field_name: str) -> float:
-    if isinstance(value, bool) or value is None:
-        raise ContractError(f"{field_name} must be a number")
-    try:
-        return float(value)
-    except (TypeError, ValueError) as exc:
-        raise ContractError(f"{field_name} must be a number") from exc
+from fpe.core.yaml_io import parse_number as _as_float
 
 
 def load_trading_restrictions(path: Path) -> TradingRestrictions:

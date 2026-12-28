@@ -30,3 +30,12 @@ def resolved_from(base_file: Path, value: str) -> Path:
     if not path.is_absolute():
         path = base_file.parent / path
     return path.resolve()
+
+
+def parse_number(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or value is None:
+        raise ContractError(f"{field_name} must be a number")
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ContractError(f"{field_name} must be a number") from exc
