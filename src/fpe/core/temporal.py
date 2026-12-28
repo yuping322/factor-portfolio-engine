@@ -29,7 +29,14 @@ def parse_iso_datetime(
     if is_bool_like(value) or _is_nat_like(value):
         raise error_cls(f"{field} must be a timezone-aware ISO-8601 datetime, got {value!r}")
     if isinstance(value, datetime):
-        dt = value.to_pydatetime() if hasattr(value, "to_pydatetime") else value
+        to_pydatetime = getattr(value, "to_pydatetime", None)
+        if callable(to_pydatetime):
+            converted = to_pydatetime()
+            if not isinstance(converted, datetime):
+                raise error_cls(f"{field} must be a timezone-aware ISO-8601 datetime, got {converted!r}")
+            dt = converted
+        else:
+            dt = value
     elif isinstance(value, date):
         raise error_cls(f"{field} must include a time and timezone, got date {value!r}")
     elif isinstance(value, str):
