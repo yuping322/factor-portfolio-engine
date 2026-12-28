@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -10,17 +9,7 @@ from fpe.core.hashing import sha256_file
 from fpe.core.json_io import loads_strict_json
 from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import SnapshotHeader
-
-
-def _parse_datetime(value: Any, field_name: str) -> datetime:
-    text = str(value or "").replace("Z", "+00:00")
-    try:
-        result = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise ContractError(f"{field_name} must be an ISO-8601 datetime") from exc
-    if result.tzinfo is None:
-        raise ContractError(f"{field_name} must include a timezone")
-    return result
+from fpe.core.temporal import parse_datetime as _parse_datetime
 
 
 def load_risk_model(path: Path) -> RiskModelSnapshot:

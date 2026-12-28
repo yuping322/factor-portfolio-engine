@@ -99,3 +99,16 @@ def assert_row_known_at_admissible(
             f"{component_id}: a row's known_at {max_known_at.isoformat()} is after "
             f"known_at_cutoff {context.known_at_cutoff.isoformat()}"
         )
+
+
+def parse_datetime(value: object, field: str) -> datetime:
+    text = str(value or "")
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        result = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ContractError(f"{field} must be an ISO-8601 datetime") from exc
+    if result.tzinfo is None:
+        raise ContractError(f"{field} must include a timezone")
+    return result

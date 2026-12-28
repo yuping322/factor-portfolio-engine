@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -10,6 +10,7 @@ from fpe.core.errors import ContractError
 from fpe.core.hashing import sha256_file
 from fpe.core.policy import compile_policy
 from fpe.core.provider_base import InputKind, InputRef
+from fpe.core.temporal import parse_datetime as _parse_datetime
 from fpe.core.yaml_io import load_yaml_mapping, resolved_from
 
 _LEGACY_PROVIDER_ID = "fpe.providers.strategy.short_alpha_bundle"
@@ -58,19 +59,6 @@ class RunSpec:
                 }
             },
         }
-
-
-def _parse_datetime(value: Any, field: str) -> datetime:
-    text = str(value or "")
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        result = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise ContractError(f"{field} must be an ISO-8601 datetime") from exc
-    if result.tzinfo is None:
-        raise ContractError(f"{field} must include a timezone")
-    return result
 
 
 def _file_reference(spec_path: Path, raw: Any, field: str) -> FileReference:
