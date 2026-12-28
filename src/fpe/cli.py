@@ -23,7 +23,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _print(value: Any) -> None:
-    print(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2))
+    print(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False))
 
 
 def main(argv: list[str] | None = None) -> int:

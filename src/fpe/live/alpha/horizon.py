@@ -36,9 +36,12 @@ def rescale_to_horizon(row: AlphaRow, target_days: int) -> HorizonAdjusted:
         raise ContractError("target_days must be positive")
     source_days = row.effective_horizon_days
     lam = _decay_rate(row.decay_half_life_days)
-    numerator = 1.0 - math.exp(-lam * target_days)
-    denominator = max(1.0 - math.exp(-lam * source_days), 1e-12)
-    ratio = numerator / denominator
+    if lam * max(target_days, source_days) < 1e-12:
+        ratio = float(target_days) / float(source_days)
+    else:
+        numerator = -math.expm1(-lam * target_days)
+        denominator = max(-math.expm1(-lam * source_days), 1e-12)
+        ratio = numerator / denominator
     return HorizonAdjusted(
         expected_return=row.expected_return * ratio,
         variance=(row.forecast_std**2) * (ratio**2),
@@ -58,7 +61,14 @@ def merge_horizons(
     if not rows:
         raise ContractError("merge_horizons requires at least one AlphaRow")
     if mode is HorizonMergeMode.SELECT_NEAREST:
-        nearest = min(rows, key=lambda r: abs(r.effective_horizon_days - target_days))
+        nearest = min(
+            rows,
+            key=lambda r: (
+                abs(r.effective_horizon_days - target_days),
+                r.effective_horizon_days,
+                r.horizon.value,
+            ),
+        )
         return rescale_to_horizon(nearest, target_days)
 
     adjusted = [rescale_to_horizon(r, target_days) for r in rows]

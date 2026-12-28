@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Mapping
 
 from fpe.core.contracts import RunContext
@@ -20,7 +21,10 @@ def build_short_alpha_profile(
     portfolio_release_id: str,
     optimizer_receipt_sha256: str,
 ) -> dict[str, Any]:
-    raw = json.loads(json.dumps(base_profile))
+    try:
+        raw = json.loads(json.dumps(base_profile, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise ContractError(f"base profile must be strict JSON-serializable without NaN/Inf: {exc}") from exc
     rows = raw.get("strategies")
     if not isinstance(rows, list):
         raise ContractError("base profile must contain strategies")
@@ -32,7 +36,10 @@ def build_short_alpha_profile(
         if sid in allocation_map:
             result = allocation_map[sid]
             item["version"] = result.version
-            item["allocation"] = float(result.allocation)
+            alloc_val = float(result.allocation)
+            if not math.isfinite(alloc_val) or alloc_val < 0.0:
+                raise ContractError(f"invalid allocation for {sid}: {result.allocation!r}")
+            item["allocation"] = alloc_val
             item["run_state"] = "ACTIVE" if result.selected else "SHADOW"
             item["enabled"] = True
             if result.family_id is not None:
@@ -45,7 +52,7 @@ def build_short_alpha_profile(
     if missing:
         raise ContractError(f"optimized strategies are missing from base profile: {missing}")
     active_sum = sum(float(item.get("allocation", 0.0)) for item in rows if item.get("run_state") == "ACTIVE")
-    if active_sum > 1.000001:
+    if not math.isfinite(active_sum) or active_sum > 1.000001:
         raise ContractError(f"generated active allocation exceeds one: {active_sum}")
     run = dict(raw.get("run") or {})
     run["run_id"] = context.run_id

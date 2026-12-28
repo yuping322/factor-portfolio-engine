@@ -135,7 +135,12 @@ class PortfolioState:
         holding = self.holdings.get(symbol)
         if holding is None:
             return 0.0
-        return (holding.quantity - holding.sellable_quantity) * holding.price * holding.multiplier / self.nav
+        return (
+            max(0.0, holding.quantity - holding.sellable_quantity)
+            * holding.price
+            * holding.multiplier
+            / self.nav
+        )
 
     def effective_sellable_weight(self, symbol: str) -> float:
         """Maximum additional weight reduction achievable from effective_weight

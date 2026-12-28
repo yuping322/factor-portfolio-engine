@@ -43,6 +43,7 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
         raise DataBlocked(f"alpha snapshot is missing columns: {missing}")
 
     rows: list[AlphaRow] = []
+    seen_keys: set[tuple[str, str, str]] = set()
     for record in frame.to_dict(orient="records"):
         if pd.isna(record["as_of"]) or pd.isna(record["known_at"]):
             raise DataBlocked("alpha snapshot contains missing as_of or known_at timestamps")
@@ -93,6 +94,10 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
                 f"alpha row known_at {row.known_at.isoformat()} for {row.strategy_id}/{row.symbol} "
                 f"is after known_at_cutoff {known_at_cutoff.isoformat()}"
             )
+        row_key = (row.strategy_id, row.symbol, row.horizon.value)
+        if row_key in seen_keys:
+            raise ContractError(f"duplicate alpha row for (strategy_id, symbol, horizon)={row_key}")
+        seen_keys.add(row_key)
         rows.append(row)
     if not rows:
         raise DataBlocked("alpha snapshot contains no rows")

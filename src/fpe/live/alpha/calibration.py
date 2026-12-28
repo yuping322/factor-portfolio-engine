@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from fpe.core.errors import ContractError
@@ -28,6 +29,14 @@ class CalibrationFit:
     sample_count: int
 
     def __post_init__(self) -> None:
+        for fname, val in (
+            ("intercept", self.intercept),
+            ("slope", self.slope),
+            ("fit_min", self.fit_min),
+            ("fit_max", self.fit_max),
+        ):
+            if not math.isfinite(val):
+                raise ContractError(f"CalibrationFit.{fname} must be finite")
         if self.fit_max < self.fit_min:
             raise ContractError("CalibrationFit.fit_max must be >= fit_min")
         if self.sample_count < 1:
@@ -41,6 +50,8 @@ class CalibratedAlpha:
 
 
 def apply_calibration(raw_score: float, fit: CalibrationFit) -> CalibratedAlpha:
+    if not math.isfinite(raw_score):
+        raise ContractError(f"raw_score must be finite, got {raw_score!r}")
     calibrated = fit.intercept + fit.slope * raw_score
     extrapolated = raw_score < fit.fit_min or raw_score > fit.fit_max
     return CalibratedAlpha(calibrated_return=calibrated, extrapolated=extrapolated)
@@ -63,6 +74,8 @@ def fit_linear_calibration(
     n = len(raw_scores)
     if n < 2:
         raise ContractError("at least two observations are required to fit a calibration")
+    if not all(math.isfinite(x) for x in raw_scores) or not all(math.isfinite(y) for y in realized_returns):
+        raise ContractError("raw_scores and realized_returns must contain only finite values")
     mean_x = sum(raw_scores) / n
     mean_y = sum(realized_returns) / n
     covariance = sum((x - mean_x) * (y - mean_y) for x, y in zip(raw_scores, realized_returns))

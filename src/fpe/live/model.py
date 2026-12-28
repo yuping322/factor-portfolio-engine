@@ -27,6 +27,7 @@ from fpe.core.diagnostics import DiagnosticCode, make_diagnostic
 from fpe.core.errors import AuditFailure, ModelBlocked
 from fpe.core.hashing import quantize_float
 from fpe.core.policy import CompiledPolicy, FallbackStage, StockTargetPolicy
+from fpe.live.alpha.capacity import effective_adv_fraction, effective_position_capacity
 from fpe.live.alpha.composite import CompositeAlphaRow, synthesize_composite_alpha
 from fpe.live.alpha.horizon import HorizonMergeMode
 from fpe.live.market_context.applicability import (
@@ -96,25 +97,31 @@ def _compute_applicability_map(
 def _alpha_symbol_limits(
     alpha_rows: tuple[AlphaRow, ...],
     applicability: Mapping[str, ApplicabilityResult],
+    release_set: StrategyReleaseSet | None = None,
 ) -> tuple[dict[str, float], dict[str, float]]:
     """Extracts the tightest per-symbol max_position_weight and max_adv_fraction
-    declared by active (applicable) AlphaRows."""
+    declared by active (applicable) AlphaRows, bounded by each strategy's
+    governance-approved bounds in StrategyReleaseSet (W-P1-6)."""
     pos_caps: dict[str, float] = {}
     adv_caps: dict[str, float] = {}
+    releases = release_set.releases if release_set is not None else {}
     for row in alpha_rows:
         app = applicability.get(row.strategy_id)
         if app is None or app.value <= 0.0:
             continue
-        if row.max_position_weight is not None:
+        release = releases.get(row.strategy_id)
+        if release is not None:
+            pos_cap = effective_position_capacity(row, release)
+            adv_cap = effective_adv_fraction(row, release)
+        else:
+            pos_cap = row.max_position_weight
+            adv_cap = row.max_adv_fraction
+        if pos_cap is not None:
             prev = pos_caps.get(row.symbol)
-            pos_caps[row.symbol] = (
-                row.max_position_weight if prev is None else min(prev, row.max_position_weight)
-            )
-        if row.max_adv_fraction is not None:
+            pos_caps[row.symbol] = pos_cap if prev is None else min(prev, pos_cap)
+        if adv_cap is not None:
             prev_adv = adv_caps.get(row.symbol)
-            adv_caps[row.symbol] = (
-                row.max_adv_fraction if prev_adv is None else min(prev_adv, row.max_adv_fraction)
-            )
+            adv_caps[row.symbol] = adv_cap if prev_adv is None else min(prev_adv, adv_cap)
     return pos_caps, adv_caps
 
 
@@ -559,7 +566,7 @@ class StockTargetModel:
         composite_by_symbol = {row.symbol: row for row in composite if row.symbol in universe}
         dropped = sorted(row.symbol for row in composite if row.symbol not in universe)
 
-        alpha_pos_caps, alpha_adv_caps = _alpha_symbol_limits(alpha_rows, applicability)
+        alpha_pos_caps, alpha_adv_caps = _alpha_symbol_limits(alpha_rows, applicability, release_set)
         data = _build_problem_data(
             universe=universe,
             composite_rows=composite_by_symbol,
@@ -578,6 +585,7 @@ class StockTargetModel:
         raw_weights = np.asarray(outcome.weights, dtype=float).copy()
         weights = np.zeros(len(universe), dtype=float)
         min_bounds = np.zeros(len(universe), dtype=float)
+        max_bounds = np.zeros(len(universe), dtype=float)
         for i in range(len(universe)):
             w = float(raw_weights[i])
             cur = float(data.current[i])
@@ -604,6 +612,7 @@ class StockTargetModel:
             min_w = cur if not data.sell_allowed[i] else max(0.0, min_sellable_w, min_part_w)
             max_w = cur if not data.buy_allowed[i] else min(cap, max_part_w)
             min_bounds[i] = min_w
+            max_bounds[i] = max_w
 
             if abs(w - cur) <= 1e-15 and (not data.buy_allowed[i] or not data.sell_allowed[i]):
                 q = quantize_float(cur, precision)
@@ -663,6 +672,124 @@ class StockTargetModel:
                                 0.0, data.max_turnover - float(np.abs(weights - data.current).sum())
                             )
                             excess = float(weights.sum()) - data.max_total_allocation
+        # Absorb pure quantization drift on sector caps (<= n_sector_members * step).
+        if data.sector_matrix is not None and data.max_sector_weight is not None:
+            sec_mat = np.asarray(data.sector_matrix, dtype=float)
+            sec_caps = np.broadcast_to(np.asarray(data.max_sector_weight, dtype=float), (sec_mat.shape[0],))
+            for s_idx in range(sec_mat.shape[0]):
+                members = np.where(sec_mat[s_idx] > 1e-12)[0]
+                if not members.size:
+                    continue
+                sec_excess = float(sec_mat[s_idx] @ weights) - float(sec_caps[s_idx])
+                if 0.0 < sec_excess <= len(members) * step:
+                    # Prefer trimming buys in this sector first, then held positions within turnover budget.
+                    buy_members = sorted(
+                        (int(i) for i in members if weights[i] > data.current[i] + 1e-15),
+                        key=lambda i: (-float(weights[i]), i),
+                    )
+                    for idx in buy_members:
+                        if sec_excess <= 1e-15:
+                            break
+                        floor_w = max(float(data.current[idx]), float(min_bounds[idx]))
+                        avail = float(weights[idx]) - floor_w
+                        coeff = float(sec_mat[s_idx, idx])
+                        if avail >= step - 1e-15 and coeff > 1e-12:
+                            steps_to_trim = min(
+                                int(math.floor((avail + 1e-15) / step)),
+                                int(math.ceil((sec_excess / coeff - 1e-15) / step)),
+                            )
+                            if steps_to_trim > 0:
+                                weights[idx] = quantize_float(
+                                    float(weights[idx]) - steps_to_trim * step, precision
+                                )
+                                sec_excess = float(sec_mat[s_idx] @ weights) - float(sec_caps[s_idx])
+                    if sec_excess > 1e-15:
+                        rem_turnover = max(
+                            0.0, data.max_turnover - float(np.abs(weights - data.current).sum())
+                        )
+                        held_members = sorted(
+                            (int(i) for i in members),
+                            key=lambda i: (-float(weights[i]), i),
+                        )
+                        for idx in held_members:
+                            if sec_excess <= 1e-15 or rem_turnover < step - 1e-15:
+                                break
+                            avail = min(float(weights[idx]) - float(min_bounds[idx]), rem_turnover)
+                            coeff = float(sec_mat[s_idx, idx])
+                            if avail >= step - 1e-15 and coeff > 1e-12:
+                                steps_to_trim = min(
+                                    int(math.floor((avail + 1e-15) / step)),
+                                    int(math.ceil((sec_excess / coeff - 1e-15) / step)),
+                                )
+                                if steps_to_trim > 0:
+                                    weights[idx] = quantize_float(
+                                        float(weights[idx]) - steps_to_trim * step, precision
+                                    )
+                                    rem_turnover = max(
+                                        0.0,
+                                        data.max_turnover - float(np.abs(weights - data.current).sum()),
+                                    )
+                                    sec_excess = float(sec_mat[s_idx] @ weights) - float(sec_caps[s_idx])
+        # Absorb pure quantization drift on max_turnover (<= n * step) by nudging trades toward current.
+        turnover_excess = float(np.abs(weights - data.current).sum()) - data.max_turnover
+        if 0.0 < turnover_excess <= len(universe) * step:
+            buy_indices = [
+                int(idx) for idx in np.argsort(-weights) if weights[idx] > data.current[idx] + 1e-15
+            ]
+            for idx in buy_indices:
+                if turnover_excess <= 1e-15:
+                    break
+                floor_w = max(float(data.current[idx]), float(min_bounds[idx]))
+                avail = float(weights[idx]) - floor_w
+                if avail >= step - 1e-15:
+                    steps_to_trim = min(
+                        int(math.floor((avail + 1e-15) / step)),
+                        int(math.ceil((turnover_excess - 1e-15) / step)),
+                    )
+                    if steps_to_trim > 0:
+                        weights[idx] = quantize_float(float(weights[idx]) - steps_to_trim * step, precision)
+                        turnover_excess = float(np.abs(weights - data.current).sum()) - data.max_turnover
+            if turnover_excess > 1e-15:
+                sell_indices = [
+                    int(idx)
+                    for idx in np.argsort(-(data.current - weights))
+                    if weights[idx] < data.current[idx] - 1e-15
+                ]
+                sec_mat_t = (
+                    np.asarray(data.sector_matrix, dtype=float)
+                    if data.sector_matrix is not None and data.max_sector_weight is not None
+                    else None
+                )
+                sec_caps_t = (
+                    np.broadcast_to(np.asarray(data.max_sector_weight, dtype=float), (sec_mat_t.shape[0],))
+                    if sec_mat_t is not None
+                    else None
+                )
+                for idx in sell_indices:
+                    if turnover_excess <= 1e-15:
+                        break
+                    total_room = max(0.0, data.max_total_allocation - float(weights.sum()))
+                    ceil_w = min(float(data.current[idx]), float(max_bounds[idx]))
+                    avail = min(ceil_w - float(weights[idx]), total_room)
+                    if sec_mat_t is not None and sec_caps_t is not None:
+                        for s_idx in range(sec_mat_t.shape[0]):
+                            coeff = float(sec_mat_t[s_idx, idx])
+                            if coeff > 1e-12:
+                                sec_room = max(
+                                    0.0,
+                                    (float(sec_caps_t[s_idx]) - float(sec_mat_t[s_idx] @ weights)) / coeff,
+                                )
+                                avail = min(avail, sec_room)
+                    if avail >= step - 1e-15:
+                        steps_to_add = min(
+                            int(math.floor((avail + 1e-15) / step)),
+                            int(math.ceil((turnover_excess - 1e-15) / step)),
+                        )
+                        if steps_to_add > 0:
+                            weights[idx] = quantize_float(
+                                float(weights[idx]) + steps_to_add * step, precision
+                            )
+                            turnover_excess = float(np.abs(weights - data.current).sum()) - data.max_turnover
         audit = _self_audit(weights, data, tolerance=tol)
 
         rows = []
@@ -754,7 +881,21 @@ class StockTargetModel:
             alpha_position_caps=alpha_pos_caps,
             alpha_adv_fractions=alpha_adv_caps,
         )
-        weights = np.asarray([row.target_weight for row in solution.rows], dtype=float)
+        row_by_symbol: dict[str, float] = {}
+        structural_violations: list[str] = []
+        for row in solution.rows:
+            if row.symbol in row_by_symbol:
+                structural_violations.append(f"DUPLICATE_SYMBOL:{row.symbol}")
+            row_by_symbol[row.symbol] = float(row.target_weight)
+        universe_set = set(universe)
+        for sym in sorted(set(row_by_symbol) - universe_set):
+            structural_violations.append(f"UNKNOWN_SYMBOL:{sym}")
+        for sym in universe:
+            if sym not in row_by_symbol:
+                structural_violations.append(f"MISSING_SYMBOL:{sym}")
+        if structural_violations:
+            return AuditResult(status="AUDIT_FAILED", violations=tuple(structural_violations))
+        weights = np.asarray([row_by_symbol[sym] for sym in universe], dtype=float)
         try:
             detail = _self_audit(weights, data, tolerance=policy.audit_tolerance.absolute)
         except AuditFailure as exc:
@@ -773,6 +914,8 @@ class StockTargetModel:
             factor = 0.0
         elif stage.objective == "RISK_REDUCING_ONLY_TRADES":
             factor = float(stage.overrides.get("derisk_factor", 0.5))
+            if not math.isfinite(factor) or not (0.0 <= factor <= 1.0):
+                raise ModelBlocked(f"invalid derisk_factor for fallback: {factor!r}")
         elif stage.objective == "MINIMIZE_DEVIATION_FROM_CURRENT":
             factor = 1.0
         else:

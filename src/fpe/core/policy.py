@@ -90,6 +90,8 @@ class CompiledPolicy:
 
 
 def _compile_fallback_ladder(raw: Any) -> tuple[FallbackStage, ...]:
+    if raw is not None and not isinstance(raw, list):
+        raise PolicyError("fallback_ladder must be a list")
     items = raw if isinstance(raw, list) else []
     if not items:
         # No ladder declared: preserve current strict behavior (solve once, fail
@@ -356,10 +358,10 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
             raise PolicyError(f"{name} must be in [0, 1]")
     if values["max_family_combinations"] <= 0 or values["max_versions_per_family"] <= 0:
         raise PolicyError("family selection limits must be positive")
-    if any(cap < 0 or cap > 1 for cap in role_caps.values()):
-        raise PolicyError("role_max_allocations values must be in [0, 1]")
-    if any(floor < 0 or floor > 1 for floor in role_floors.values()):
-        raise PolicyError("role_min_allocations values must be in [0, 1]")
+    if any(not math.isfinite(cap) or cap < 0 or cap > 1 for cap in role_caps.values()):
+        raise PolicyError("role_max_allocations values must be finite and in [0, 1]")
+    if any(not math.isfinite(floor) or floor < 0 or floor > 1 for floor in role_floors.values()):
+        raise PolicyError("role_min_allocations values must be finite and in [0, 1]")
     for role, floor in role_floors.items():
         if floor > role_caps.get(role, 1.0):
             raise PolicyError(f"role allocation floor exceeds cap for {role}")

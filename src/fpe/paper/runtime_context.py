@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -36,6 +37,8 @@ def _parse_float(value: Any, field: str) -> float:
         raise ContractError(
             f"strategy runtime context {field} must be a finite number, got {value!r}"
         ) from exc
+    if not math.isfinite(parsed):
+        raise ContractError(f"strategy runtime context {field} must be a finite number, got {value!r}")
     return parsed
 
 

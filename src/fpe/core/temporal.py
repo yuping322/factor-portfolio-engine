@@ -89,6 +89,8 @@ def assert_row_known_at_admissible(
     component_id: str,
 ) -> None:
     """Row-level known_at must never exceed the file-level header's declared bound."""
+    if max_known_at.tzinfo is None or header_known_at.tzinfo is None:
+        raise TemporalError(f"{component_id}: row and header known_at timestamps must include a timezone")
     if max_known_at > header_known_at:
         raise ContractError(
             f"{component_id}: a row's known_at {max_known_at.isoformat()} exceeds the "

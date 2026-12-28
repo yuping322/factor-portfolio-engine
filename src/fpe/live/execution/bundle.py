@@ -37,7 +37,7 @@ class ExecutionBundle:
             ExecutionEventType.EXPIRED,
             ExecutionEventType.REJECTED,
         }
-        latest: dict[str, ExecutionEventType] = {}
+        latest: dict[tuple[str, str], ExecutionEventType] = {}
         for event in sorted(self.events, key=lambda e: e.timestamp):
-            latest[event.symbol] = event.event_type
-        return tuple(sorted(symbol for symbol, state in latest.items() if state not in terminal))
+            latest[(event.symbol, event.order_id)] = event.event_type
+        return tuple(sorted({symbol for (symbol, _oid), state in latest.items() if state not in terminal}))

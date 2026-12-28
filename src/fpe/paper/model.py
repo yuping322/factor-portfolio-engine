@@ -244,7 +244,8 @@ def _volatility_tightened_caps(
     if policy.max_strategy_annual_vol_budget is None:
         return caps.copy()
     ann_vol = np.sqrt(np.maximum(np.diag(covariance), 0.0) * float(policy.annualization))
-    vol_caps = np.where(ann_vol > 1e-12, policy.max_strategy_annual_vol_budget / ann_vol, caps)
+    safe_vol = np.where(ann_vol > 1e-12, ann_vol, 1.0)
+    vol_caps = np.where(ann_vol > 1e-12, policy.max_strategy_annual_vol_budget / safe_vol, caps)
     return np.minimum(caps, np.maximum(vol_caps, 0.0))
 
 
@@ -753,22 +754,111 @@ class StrategyBudgetModel:
             ],
             dtype=float,
         )
-        # Absorb pure quantization drift above max_total_allocation (<= n * precision)
-        excess = float(quantized_weights.sum()) - budget_policy.max_total_allocation
-        if 0.0 < excess <= len(best.included_ids) * precision:
-            for idx in np.argsort(-quantized_weights):
-                if excess <= 1e-15:
+
+        # Constraint-aware absorption of pure quantization drift (<= n * precision)
+        # across role_max, style_group_max, max_total_allocation, and role_min floors.
+        def _role_sum(role_name: str) -> float:
+            return sum(
+                float(quantized_weights[j])
+                for j, sid in enumerate(best.included_ids)
+                if role_name in dataset.metadata[sid].role.qualified_functions
+            )
+
+        def _group_sum(group_name: str) -> float:
+            return sum(
+                float(quantized_weights[j])
+                for j, sid in enumerate(best.included_ids)
+                if group_name in dataset.metadata[sid].role.style_groups
+            )
+
+        def _max_trimmable(idx: int) -> float:
+            avail = float(quantized_weights[idx])
+            sid = best.included_ids[idx]
+            for role_name, floor in budget_policy.role_min_allocations.items():
+                if role_name in dataset.metadata[sid].role.qualified_functions:
+                    avail = min(avail, max(0.0, _role_sum(role_name) - floor))
+            return max(0.0, avail)
+
+        def _trim_indices(indices: list[int], excess_val: float) -> None:
+            rem = excess_val
+            for idx in indices:
+                if rem <= 1e-15:
                     break
-                if quantized_weights[idx] >= precision - 1e-15:
+                avail = _max_trimmable(idx)
+                if avail >= precision - 1e-15:
                     steps = min(
-                        int(math.floor((float(quantized_weights[idx]) + 1e-15) / precision)),
-                        int(math.ceil((excess - 1e-15) / precision)),
+                        int(math.floor((avail + 1e-15) / precision)),
+                        int(math.ceil((rem - 1e-15) / precision)),
                     )
                     if steps > 0:
                         quantized_weights[idx] = quantize_float(
                             float(quantized_weights[idx]) - steps * precision, precision
                         )
-                        excess = float(quantized_weights.sum()) - budget_policy.max_total_allocation
+                        rem -= steps * precision
+
+        for role_name, cap in sorted(budget_policy.role_max_allocations.items()):
+            members = [
+                j
+                for j, sid in enumerate(best.included_ids)
+                if role_name in dataset.metadata[sid].role.qualified_functions
+            ]
+            role_excess = _role_sum(role_name) - cap
+            if 0.0 < role_excess <= len(members) * precision:
+                members.sort(key=lambda j: (-float(quantized_weights[j]), j))
+                _trim_indices(members, role_excess)
+
+        for group_name, cap in sorted(budget_policy.style_group_max_allocations.items()):
+            members = [
+                j
+                for j, sid in enumerate(best.included_ids)
+                if group_name in dataset.metadata[sid].role.style_groups
+            ]
+            group_excess = _group_sum(group_name) - cap
+            if 0.0 < group_excess <= len(members) * precision:
+                members.sort(key=lambda j: (-float(quantized_weights[j]), j))
+                _trim_indices(members, group_excess)
+
+        excess = float(quantized_weights.sum()) - budget_policy.max_total_allocation
+        if 0.0 < excess <= len(best.included_ids) * precision:
+            order = sorted(
+                range(len(best.included_ids)),
+                key=lambda j: (-float(quantized_weights[j]), j),
+            )
+            _trim_indices(order, excess)
+
+        for role_name, floor in sorted(budget_policy.role_min_allocations.items()):
+            members = [
+                j
+                for j, sid in enumerate(best.included_ids)
+                if role_name in dataset.metadata[sid].role.qualified_functions
+            ]
+            shortfall = floor - _role_sum(role_name)
+            if 0.0 < shortfall <= len(members) * precision:
+                members.sort(key=lambda j: (-float(quantized_weights[j]), j))
+                for idx in members:
+                    if shortfall <= 1e-15:
+                        break
+                    sid = best.included_ids[idx]
+                    room = min(
+                        max(0.0, effective_caps[sid] - float(quantized_weights[idx])),
+                        max(0.0, budget_policy.max_total_allocation - float(quantized_weights.sum())),
+                    )
+                    for r_cap_name, r_cap in budget_policy.role_max_allocations.items():
+                        if r_cap_name in dataset.metadata[sid].role.qualified_functions:
+                            room = min(room, max(0.0, r_cap - _role_sum(r_cap_name)))
+                    for g_cap_name, g_cap in budget_policy.style_group_max_allocations.items():
+                        if g_cap_name in dataset.metadata[sid].role.style_groups:
+                            room = min(room, max(0.0, g_cap - _group_sum(g_cap_name)))
+                    if room >= precision - 1e-15:
+                        steps = min(
+                            int(math.floor((room + 1e-15) / precision)),
+                            int(math.ceil((shortfall - 1e-15) / precision)),
+                        )
+                        if steps > 0:
+                            quantized_weights[idx] = quantize_float(
+                                float(quantized_weights[idx]) + steps * precision, precision
+                            )
+                            shortfall = floor - _role_sum(role_name)
         best = replace(best, weights=quantized_weights)
 
         audit = _audit(dataset, best.included_ids, best.weights, budget_policy, effective_caps=effective_caps)
@@ -848,6 +938,16 @@ class StrategyBudgetModel:
             component_id=self.plugin_id,
             overrides=policy.diagnostic_severity_overrides,
         )
+        seen_ids: set[str] = set()
+        structural_violations: list[str] = []
+        for row in solution.allocations:
+            if row.strategy_id in seen_ids:
+                structural_violations.append(f"DUPLICATE_STRATEGY:{row.strategy_id}")
+            seen_ids.add(row.strategy_id)
+            if row.strategy_id not in dataset.metadata:
+                structural_violations.append(f"UNKNOWN_STRATEGY:{row.strategy_id}")
+        if structural_violations:
+            return AuditResult(status="AUDIT_FAILED", violations=tuple(structural_violations))
         included_ids = tuple(row.strategy_id for row in solution.allocations)
         weights = np.asarray([row.allocation for row in solution.allocations], dtype=float)
         try:
@@ -881,6 +981,8 @@ class StrategyBudgetModel:
             factor = 0.0
         elif objective == "RISK_REDUCING_ONLY_TRADES":
             factor = float(overrides.get("derisk_factor", 0.5))
+            if not math.isfinite(factor) or not (0.0 <= factor <= 1.0):
+                raise ModelBlocked(f"invalid derisk_factor for fallback: {factor!r}")
         elif objective == "MINIMIZE_DEVIATION_FROM_CURRENT":
             factor = 1.0
         else:
@@ -937,6 +1039,8 @@ class StrategyBudgetModel:
         for sid in dataset.strategy_ids:
             weight = _quantize_floor(raw_weights[sid], precision)
             selected = weight > budget_policy.selection_epsilon
+            if not selected:
+                weight = 0.0
             meta = dataset.metadata[sid]
             allocations.append(
                 AllocationRow(
@@ -949,8 +1053,8 @@ class StrategyBudgetModel:
                     reason=f"FALLBACK_{objective}",
                 )
             )
-        included_ids = tuple(row.strategy_id for row in allocations if row.selected)
-        weights_array = np.asarray([row.allocation for row in allocations if row.selected], dtype=float)
+        included_ids = tuple(row.strategy_id for row in allocations)
+        weights_array = np.asarray([row.allocation for row in allocations], dtype=float)
 
         if included_ids:
             global_index = {sid: index for index, sid in enumerate(dataset.strategy_ids)}

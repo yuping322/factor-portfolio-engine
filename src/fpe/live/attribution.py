@@ -23,7 +23,9 @@ def decompose_stock_target_objective(
     turnover = np.abs(weights - data.current)
     linear_cost = float(data.linear_cost @ turnover)
     sell_tax_cost = float(data.sell_tax * np.clip(data.current - weights, 0.0, None).sum())
-    quadratic_impact_cost = float(data.quad_cost @ (turnover**2))
+    buy_tax_cost = float(data.buy_tax * np.clip(weights - data.current, 0.0, None).sum())
+    impact_exp = np.asarray(data.impact_exponent, dtype=float)
+    quadratic_impact_cost = float(data.quad_cost @ np.power(turnover, impact_exp))
     uncertainty = float(data.composite_variance @ weights**2)
     alpha_term = float(data.alpha @ weights)
 
@@ -35,6 +37,7 @@ def decompose_stock_target_objective(
         "specific_risk": specific_risk,
         "linear_cost": -linear_cost,
         "sell_tax_cost": -sell_tax_cost,
+        "buy_tax_cost": -buy_tax_cost,
         "quadratic_impact_cost": -quadratic_impact_cost,
         "uncertainty_penalty": -policy.uncertainty_penalty * uncertainty,
         "turnover_penalty": -policy.turnover_penalty * float(turnover.sum()),

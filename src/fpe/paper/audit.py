@@ -10,6 +10,20 @@ from fpe.core.policy import StrategyBudgetPolicy
 from fpe.core.yaml_io import load_yaml_mapping
 
 
+def _parse_optional_unit_bound(value: Any) -> tuple[bool, float | None]:
+    if value is None:
+        return True, None
+    if isinstance(value, bool):
+        return False, None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return False, None
+    if not math.isfinite(parsed) or parsed < 0.0 or parsed > 1.0:
+        return False, None
+    return True, parsed
+
+
 def independent_audit_strategy_budget(
     *,
     allocations: tuple[Mapping[str, Any], ...],
@@ -51,9 +65,13 @@ def independent_audit_strategy_budget(
     style_group_allocations: dict[str, float] = {}
     family_positive: dict[str, int] = {}
     total = 0.0
+    seen_sids: set[str] = set()
 
     for row in allocations:
         sid = str(row["strategy_id"])
+        if sid in seen_sids:
+            violations.append(f"DUPLICATE_STRATEGY:{sid}")
+        seen_sids.add(sid)
         weight = float(row["allocation"])
         if not math.isfinite(weight):
             violations.append(f"NON_FINITE_WEIGHT:{sid}")
@@ -64,12 +82,21 @@ def independent_audit_strategy_budget(
 
         spec = specs.get(sid, {})
         role = roles.get(sid, {})
-        card_cap = spec.get("max_portfolio_weight")
-        cap = float(card_cap) if card_cap is not None else policy.default_max_strategy_weight
-        cap = min(cap, policy.default_max_strategy_weight)
-        role_cap = (role.get("limits") or {}).get("max_role_budget")
-        if role_cap is not None:
-            cap = min(cap, float(role_cap))
+        card_ok, card_cap_val = _parse_optional_unit_bound(spec.get("max_portfolio_weight"))
+        role_limits = role.get("limits") or {}
+        if not isinstance(role_limits, Mapping):
+            role_ok, role_cap_val = False, None
+        else:
+            role_ok, role_cap_val = _parse_optional_unit_bound(role_limits.get("max_role_budget"))
+        cap_valid = card_ok and role_ok
+        if not cap_valid:
+            violations.append(f"INVALID_STRATEGY_CAP:{sid}")
+            cap = 0.0
+        else:
+            cap = card_cap_val if card_cap_val is not None else policy.default_max_strategy_weight
+            cap = min(cap, policy.default_max_strategy_weight)
+            if role_cap_val is not None:
+                cap = min(cap, role_cap_val)
 
         if needs_context and runtime_context_path is not None:
             ctx_entry = context_entries.get(sid)
@@ -94,7 +121,7 @@ def independent_audit_strategy_budget(
                         else:
                             cap = cap * regime_mult * (1.0 - deg_score)
 
-        if weight > cap + tolerance:
+        if cap_valid and weight > cap + tolerance:
             violations.append(f"STRATEGY_CAP_EXCEEDED:{sid}")
 
         for function_name in role.get("qualified_functions") or ():

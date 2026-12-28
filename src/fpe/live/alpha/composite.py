@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from fpe.core.contracts.alpha import AlphaRow
+from fpe.core.errors import ContractError
 from fpe.live.alpha.horizon import HorizonMergeMode, merge_horizons
 from fpe.live.market_context.applicability import ApplicabilityResult
 
@@ -41,6 +43,8 @@ def synthesize_composite_alpha(
     strategies' forecast errors are uncorrelated (W-P3-5); callers should
     raise it as measured crowding increases.
     """
+    if not math.isfinite(correlation_inflation) or correlation_inflation < 1.0:
+        raise ContractError(f"correlation_inflation must be finite and >= 1.0, got {correlation_inflation!r}")
     grouped: dict[tuple[str, str], list[AlphaRow]] = {}
     for row in rows:
         grouped.setdefault((row.strategy_id, row.symbol), []).append(row)

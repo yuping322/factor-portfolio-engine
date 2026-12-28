@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Mapping
 
@@ -21,6 +22,12 @@ class FeasibleTargetRow:
     symbol: str
     feasible_weight: float
     reason_code: str | None = None
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.feasible_weight) or self.feasible_weight < 0.0:
+            raise ContractError(
+                f"FeasibleTargetRow.feasible_weight must be finite and non-negative for {self.symbol}"
+            )
 
 
 @dataclass(frozen=True)

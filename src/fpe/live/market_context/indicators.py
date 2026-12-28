@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from fpe.core.contracts import IndicatorEstimate
@@ -20,6 +22,8 @@ def trend_strength(returns: np.ndarray) -> IndicatorEstimate:
     clipped to [-3, 3]. A value near zero means no confidently identifiable
     trend, which is the correct "shrink, don't guess" outcome."""
     values = _require_1d(returns, "returns")
+    if not np.isfinite(values).all():
+        raise ContractError("returns must contain only finite values")
     n = values.shape[0]
     if n < 2:
         return IndicatorEstimate(value=0.0, uncertainty=1.0, sample_size=n)
@@ -39,9 +43,11 @@ def realized_volatility(returns: np.ndarray, *, halflife: float) -> IndicatorEst
     returns the per-observation-period value) with an effective-sample-size
     based uncertainty: a short or fast-decaying window is less certain."""
     values = _require_1d(returns, "returns")
+    if not np.isfinite(values).all():
+        raise ContractError("returns must contain only finite values")
     n = values.shape[0]
-    if halflife <= 0:
-        raise ContractError("halflife must be positive")
+    if not math.isfinite(halflife) or halflife <= 0:
+        raise ContractError("halflife must be finite and positive")
     lam = 0.5 ** (1.0 / halflife)
     weights = lam ** np.arange(n - 1, -1, -1)
     weights = weights / weights.sum()
@@ -85,10 +91,20 @@ def correlation_concentration(returns_panel: np.ndarray) -> IndicatorEstimate:
     n_obs, n_assets = panel.shape
     if n_assets < 2:
         return IndicatorEstimate(value=1.0, uncertainty=1.0, sample_size=n_obs)
+    if not np.isfinite(panel).all():
+        raise ContractError("returns_panel must contain only finite values")
     if n_obs < 3:
         return IndicatorEstimate(value=0.0, uncertainty=1.0, sample_size=n_obs)
-    correlation = np.corrcoef(panel, rowvar=False)
-    correlation = np.nan_to_num(correlation, nan=0.0)
+    centered = panel - panel.mean(axis=0, keepdims=True)
+    stds = centered.std(axis=0, ddof=1)
+    nonzero = stds > 1e-15
+    correlation = np.zeros((n_assets, n_assets), dtype=float)
+    if np.any(nonzero):
+        normed = centered[:, nonzero] / stds[nonzero]
+        sub_corr = (normed.T @ normed) / float(n_obs - 1)
+        sub_corr = np.clip(0.5 * (sub_corr + sub_corr.T), -1.0, 1.0)
+        idx = np.where(nonzero)[0]
+        correlation[np.ix_(idx, idx)] = sub_corr
     eigenvalues = np.linalg.eigvalsh(correlation)
     eigenvalues = np.clip(eigenvalues, 0.0, None)
     total = eigenvalues.sum()

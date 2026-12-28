@@ -77,6 +77,10 @@ class ThresholdCondition:
             raise ContractError("ThresholdCondition.threshold must be finite")
 
     def triggered(self, observed: float) -> bool:
+        if not math.isfinite(observed):
+            raise ContractError(
+                f"ThresholdCondition.triggered requires finite observed value, got {observed}"
+            )
         if self.operator == "lt":
             return observed < self.threshold
         if self.operator == "lte":
@@ -134,6 +138,10 @@ class StrategyReleaseSet:
     source_version: str
     known_at: datetime
     releases: Mapping[str, StrategyReleaseEntry] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.known_at.tzinfo is None:
+            raise ContractError("StrategyReleaseSet.known_at must include a timezone")
 
     def runnable_ids(self) -> tuple[str, ...]:
         return tuple(sorted(sid for sid, entry in self.releases.items() if entry.is_runnable))

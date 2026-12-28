@@ -23,10 +23,12 @@ def _metrics(name: str, weights: np.ndarray, data: StockTargetProblemData) -> Ba
         + np.sum(data.specific_variance * weights**2)
     )
     turnover = np.abs(weights - data.current)
+    impact_exp = np.asarray(data.impact_exponent, dtype=float)
     cost = float(
         data.linear_cost @ turnover
         + data.sell_tax * np.clip(data.current - weights, 0.0, None).sum()
-        + data.quad_cost @ (turnover**2)
+        + data.buy_tax * np.clip(weights - data.current, 0.0, None).sum()
+        + data.quad_cost @ np.power(turnover, impact_exp)
     )
     return BaselineMetrics(
         name=name,

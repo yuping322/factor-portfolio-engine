@@ -12,7 +12,7 @@ import scipy
 import fpe.registry  # noqa: F401  (registers paper/live models and providers)
 from fpe.core import provider_base as providers_base
 from fpe.core.artifacts import LocalRunStore
-from fpe.core.contracts import AuditResult, DecisionLevel, DecisionSolution, Diagnostic
+from fpe.core.contracts import AuditResult, DecisionLevel, DecisionSolution, Diagnostic, Severity
 from fpe.core.decision_spi import DecisionInputs
 from fpe.core.diagnostics import DiagnosticCode, make_diagnostic
 from fpe.core.errors import (
@@ -120,14 +120,16 @@ def prepare(run_spec_path: Path) -> PreparedRun:
     for name, ref in spec.inputs.items():
         provider = providers_base.resolve_provider(ref.provider_id)
         header = provider.header(ref, spec.context, policy.extension)
-        temporal_diagnostics.extend(
-            assert_admissible(
-                header,
-                spec.context,
-                component_id=name,
-                stale_severity=policy.staleness.default_severity,
-            )
+        admissibility_diags = assert_admissible(
+            header,
+            spec.context,
+            component_id=name,
+            stale_severity=policy.staleness.default_severity,
         )
+        temporal_diagnostics.extend(admissibility_diags)
+        blocking_temporal = next((d for d in admissibility_diags if d.severity is Severity.BLOCK), None)
+        if blocking_temporal is not None:
+            raise DataBlocked(blocking_temporal.message)
         input_headers[name] = header
         loaded[name] = provider.load(ref, spec.context, policy.extension)
 

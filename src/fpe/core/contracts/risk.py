@@ -33,6 +33,10 @@ class RiskModelSnapshot:
         factor_covariance = np.asarray(self.factor_covariance, dtype=float)
         specific_variance = np.asarray(self.specific_variance, dtype=float)
         n_symbols, n_factors = len(self.symbols), len(self.factor_names)
+        if len(set(self.symbols)) != n_symbols:
+            raise ContractError("RiskModelSnapshot.symbols must not contain duplicates")
+        if len(set(self.factor_names)) != n_factors:
+            raise ContractError("RiskModelSnapshot.factor_names must not contain duplicates")
         if exposures.shape != (n_symbols, n_factors):
             raise ContractError(
                 f"exposures shape {exposures.shape} does not match "
@@ -59,7 +63,7 @@ class RiskModelSnapshot:
     def coverage_ratio(self) -> float:
         if not self.symbols:
             return 0.0
-        return len(self.covered_symbols) / len(self.symbols)
+        return len(set(self.covered_symbols) & set(self.symbols)) / len(self.symbols)
 
     def index_of(self, symbol: str) -> int | None:
         try:

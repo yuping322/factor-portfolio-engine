@@ -16,6 +16,9 @@ def load_risk_model(path: Path) -> RiskModelSnapshot:
     raw = loads_strict_json(path.read_text(encoding="utf-8"))
     if raw.get("schema_version") not in ("risk_model/1.0", "risk_model/2.0"):
         raise ContractError("risk model must use risk_model/1.0 or risk_model/2.0")
+    for required_key in ("symbols", "factor_names", "exposures", "factor_covariance", "specific_variance"):
+        if required_key not in raw:
+            raise ContractError(f"risk model missing required field: {required_key}")
     return RiskModelSnapshot(
         as_of=_parse_datetime(raw.get("as_of"), "risk_model.as_of"),
         known_at=_parse_datetime(raw.get("known_at"), "risk_model.known_at"),

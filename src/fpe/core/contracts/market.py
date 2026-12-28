@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -19,8 +20,10 @@ class IndicatorEstimate:
     sample_size: int
 
     def __post_init__(self) -> None:
-        if self.uncertainty < 0:
-            raise ContractError("IndicatorEstimate.uncertainty must be non-negative")
+        if not math.isfinite(self.value):
+            raise ContractError("IndicatorEstimate.value must be finite")
+        if not math.isfinite(self.uncertainty) or self.uncertainty < 0:
+            raise ContractError("IndicatorEstimate.uncertainty must be finite and non-negative")
         if self.sample_size < 0:
             raise ContractError("IndicatorEstimate.sample_size must be non-negative")
 

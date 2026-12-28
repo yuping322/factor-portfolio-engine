@@ -1,6 +1,7 @@
 # pyright: reportGeneralTypeIssues=false, reportAttributeAccessIssue=false, reportArgumentType=false
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -24,6 +25,22 @@ from fpe.paper.types import (
 )
 
 # pandas' dynamic column/index API is intentionally validated at runtime here.
+
+
+def _parse_role_limits(raw_limits: Any, sid: str) -> dict[str, float]:
+    if raw_limits is None:
+        return {}
+    if not isinstance(raw_limits, Mapping):
+        raise ContractError(f"role evidence limits must be a mapping for {sid}")
+    parsed: dict[str, float] = {}
+    for k, v in raw_limits.items():
+        if isinstance(v, bool) or v is None:
+            raise ContractError(f"invalid role limit {k!r} for {sid}: {v!r}")
+        num = float(v)
+        if not math.isfinite(num) or num < 0.0:
+            raise ContractError(f"role limit {k!r} must be finite and non-negative for {sid}: {num}")
+        parsed[str(k)] = num
+    return parsed
 
 
 def _load_role_evidence(path: Path, known_at_cutoff: datetime) -> dict[str, RoleEvidence]:
@@ -94,7 +111,7 @@ def _load_role_evidence(path: Path, known_at_cutoff: datetime) -> dict[str, Role
             logic_status=logic_status,
             empirical_status=empirical_status,
             base_strategy_id=(str(item["base_strategy_id"]) if item.get("base_strategy_id") else None),
-            limits={str(k): float(v) for k, v in dict(item.get("limits") or {}).items()},
+            limits=_parse_role_limits(item.get("limits"), sid),
             style_groups=style_groups,
         )
     return result
@@ -213,14 +230,26 @@ def load_strategy_dataset(
         if profile_version is not None and str(profile_version) != version:
             raise ContractError(f"base profile version mismatch for {sid}: {profile_version} != {version}")
         card_cap = spec.get("max_portfolio_weight")
-        cap = float(card_cap) if card_cap is not None else policy.default_max_strategy_weight
-        cap = min(cap, policy.default_max_strategy_weight)
+        if card_cap is not None:
+            if isinstance(card_cap, bool):
+                raise ContractError(f"invalid strategy cap for {sid}: {card_cap!r}")
+            raw_card_cap = float(card_cap)
+            if not math.isfinite(raw_card_cap) or not (0.0 <= raw_card_cap <= 1.0):
+                raise ContractError(f"invalid strategy cap for {sid}: {raw_card_cap}")
+            cap = min(raw_card_cap, policy.default_max_strategy_weight)
+        else:
+            cap = policy.default_max_strategy_weight
         role_cap = roles[sid].limits.get("max_role_budget")
         if role_cap is not None:
+            if not math.isfinite(role_cap) or not (0.0 <= role_cap <= 1.0):
+                raise ContractError(f"invalid max_role_budget for {sid}: {role_cap}")
             cap = min(cap, role_cap)
-        if cap < 0 or cap > 1:
-            raise ContractError(f"invalid strategy cap for {sid}: {cap}")
-        current_weight = float(profile_row.get("allocation", 0.0))
+        raw_current = profile_row.get("allocation", 0.0)
+        if isinstance(raw_current, bool) or raw_current is None:
+            raise ContractError(f"invalid base profile allocation for {sid}: {raw_current!r}")
+        current_weight = float(raw_current)
+        if not math.isfinite(current_weight) or not (0.0 <= current_weight <= 1.0):
+            raise ContractError(f"invalid base profile allocation for {sid}: {current_weight}")
         metadata[sid] = StrategyMetadata(
             strategy_id=sid,
             version=version,

@@ -72,6 +72,10 @@ class TradingRestrictions:
         ):
             if not math.isfinite(value) or value < 0:
                 raise ContractError(f"TradingRestrictions.{name} must be finite and non-negative")
+        if self.min_net > self.max_net:
+            raise ContractError(
+                f"TradingRestrictions.min_net ({self.min_net}) cannot exceed max_net ({self.max_net})"
+            )
 
     def for_symbol(self, symbol: str) -> SymbolRestriction:
         return self.per_symbol.get(symbol, SymbolRestriction(symbol=symbol))

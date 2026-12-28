@@ -175,7 +175,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
             )
         impact_terms: list[Any] = []
         for exp_val in sorted({float(v) for v in exp_arr}):
-            mask = np.isclose(exp_arr, exp_val, atol=1e-12, rtol=0.0)
+            mask = exp_arr == exp_val
             if abs(exp_val - 2.0) <= 1e-12:
                 impact_terms.append(cp.sum(cp.multiply(data.quad_cost[mask], cp.square(turnover[mask]))))
             elif abs(exp_val - 1.0) <= 1e-12:

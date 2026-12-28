@@ -12,15 +12,31 @@ from fpe.core.temporal import parse_datetime as _parse_datetime
 from fpe.core.yaml_io import load_yaml_mapping
 
 
+def _as_float(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or value is None:
+        raise ContractError(f"{field_name} must be a number")
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ContractError(f"{field_name} must be a number") from exc
+
+
 def load_trading_restrictions(path: Path) -> TradingRestrictions:
     raw = load_yaml_mapping(path)
     if raw.get("schema_version") not in ("trading_restrictions/1.0", "trading_restrictions/2.0"):
         raise ContractError(
             "trading restrictions must use trading_restrictions/1.0 or trading_restrictions/2.0"
         )
+    raw_per_symbol = raw.get("per_symbol") or []
+    if not isinstance(raw_per_symbol, list):
+        raise ContractError("trading_restrictions.per_symbol must be a list")
     per_symbol = {}
-    for item in raw.get("per_symbol") or []:
+    for item in raw_per_symbol:
+        if not isinstance(item, Mapping) or "symbol" not in item:
+            raise ContractError("each per_symbol restriction must be a mapping with 'symbol'")
         symbol = str(item["symbol"])
+        if symbol in per_symbol:
+            raise ContractError(f"duplicate symbol in trading restrictions: {symbol}")
         per_symbol[symbol] = SymbolRestriction(
             symbol=symbol,
             no_buy=bool(item.get("no_buy", False)),
@@ -28,24 +44,37 @@ def load_trading_restrictions(path: Path) -> TradingRestrictions:
             halted=bool(item.get("halted", False)),
             limit_up=bool(item.get("limit_up", False)),
             limit_down=bool(item.get("limit_down", False)),
-            borrow_available_qty=float(item.get("borrow_available_qty", 0.0)),
+            borrow_available_qty=_as_float(
+                item.get("borrow_available_qty", 0.0), f"per_symbol[{symbol}].borrow_available_qty"
+            ),
             short_allowed=bool(item.get("short_allowed", False)),
-            borrow_rate_annual=float(item.get("borrow_rate_annual", 0.0)),
-            lot_size=float(item.get("lot_size", 1.0)),
-            min_trade_notional=float(item.get("min_trade_notional", 0.0)),
+            borrow_rate_annual=_as_float(
+                item.get("borrow_rate_annual", 0.0), f"per_symbol[{symbol}].borrow_rate_annual"
+            ),
+            lot_size=_as_float(item.get("lot_size", 1.0), f"per_symbol[{symbol}].lot_size"),
+            min_trade_notional=_as_float(
+                item.get("min_trade_notional", 0.0), f"per_symbol[{symbol}].min_trade_notional"
+            ),
         )
     account = raw.get("account") or {}
+    if not isinstance(account, Mapping):
+        raise ContractError("trading_restrictions.account must be a mapping")
+    raw_ext = raw.get("extensions") or {}
+    if not isinstance(raw_ext, Mapping):
+        raise ContractError("trading_restrictions.extensions must be a mapping")
     return TradingRestrictions(
         as_of=_parse_datetime(raw.get("as_of"), "trading_restrictions.as_of"),
         known_at=_parse_datetime(raw.get("known_at"), "trading_restrictions.known_at"),
         per_symbol=per_symbol,
-        max_gross=float(account.get("max_gross", 1.0)),
-        max_net=float(account.get("max_net", 1.0)),
-        min_cash=float(account.get("min_cash", 0.0)),
-        max_turnover=float(account.get("max_turnover", 2.0)),
-        max_participation_rate=float(account.get("max_participation_rate", 0.1)),
-        min_net=float(account.get("min_net", 0.0)),
-        extensions=dict(raw.get("extensions") or {}),
+        max_gross=_as_float(account.get("max_gross", 1.0), "account.max_gross"),
+        max_net=_as_float(account.get("max_net", 1.0), "account.max_net"),
+        min_cash=_as_float(account.get("min_cash", 0.0), "account.min_cash"),
+        max_turnover=_as_float(account.get("max_turnover", 2.0), "account.max_turnover"),
+        max_participation_rate=_as_float(
+            account.get("max_participation_rate", 0.1), "account.max_participation_rate"
+        ),
+        min_net=_as_float(account.get("min_net", 0.0), "account.min_net"),
+        extensions=dict(raw_ext),
     )
 
 

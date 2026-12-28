@@ -15,8 +15,8 @@ def quantize_float(value: float, precision: float) -> float:
     Quantization is part of the published decision, not a display concern: what gets
     hashed and what gets published are the same quantized number.
     """
-    if precision <= 0:
-        raise ValueError("precision must be positive")
+    if not math.isfinite(precision) or precision <= 0:
+        raise ValueError("precision must be finite and positive")
     if not math.isfinite(value):
         raise ValueError(f"cannot quantize non-finite value: {value}")
     quantum = Decimal(repr(precision))

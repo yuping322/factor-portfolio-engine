@@ -19,11 +19,16 @@ from fpe.core.yaml_io import load_yaml_mapping
 
 
 def _parse_conditions(raw: Any, field_name: str) -> tuple[ThresholdCondition, ...]:
+    if raw is not None and not isinstance(raw, list):
+        raise ContractError(f"{field_name} must be a list")
     items = raw if isinstance(raw, list) else []
     conditions = []
     for item in items:
         if not isinstance(item, Mapping):
             raise ContractError(f"{field_name} entries must be mappings")
+        for key in ("metric", "operator", "threshold", "action"):
+            if key not in item:
+                raise ContractError(f"{field_name} entry missing required field: {key}")
         conditions.append(
             ThresholdCondition(
                 metric=str(item["metric"]),

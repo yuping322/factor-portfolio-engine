@@ -69,14 +69,34 @@ class MacroControllerConfig:
     breadth_scale_bound: float = 0.30
 
     def __post_init__(self) -> None:
+        for fname, val in (
+            ("min_total_allocation", self.min_total_allocation),
+            ("max_total_allocation", self.max_total_allocation),
+            ("vol_halflife", self.vol_halflife),
+            ("vol_calm_floor", self.vol_calm_floor),
+            ("vol_stress_ceiling", self.vol_stress_ceiling),
+            ("drawdown_stress_depth", self.drawdown_stress_depth),
+            ("trend_scale_bound", self.trend_scale_bound),
+            ("breadth_scale_bound", self.breadth_scale_bound),
+        ):
+            if not math.isfinite(val):
+                raise ContractError(f"MacroControllerConfig.{fname} must be finite")
         if not 0.0 <= self.min_total_allocation <= self.max_total_allocation <= 1.0:
             raise ContractError(
                 "allocation bounds must satisfy 0 <= min_total_allocation <= max_total_allocation <= 1"
             )
         if self.vol_stress_ceiling <= self.vol_calm_floor:
             raise ContractError("vol_stress_ceiling must exceed vol_calm_floor")
-        if self.drawdown_stress_depth <= 0.0 or self.trend_scale_bound <= 0.0:
-            raise ContractError("drawdown_stress_depth and trend_scale_bound must be positive")
+        if self.vol_halflife <= 0.0 or self.annualization <= 0:
+            raise ContractError("vol_halflife and annualization must be positive")
+        if (
+            self.drawdown_stress_depth <= 0.0
+            or self.trend_scale_bound <= 0.0
+            or self.breadth_scale_bound <= 0.0
+        ):
+            raise ContractError(
+                "drawdown_stress_depth, trend_scale_bound, and breadth_scale_bound must be positive"
+            )
         if self.long_trend_window < 5 or self.short_trend_window < 2 or self.vol_window < 5:
             raise ContractError("lookback windows must be sufficiently large")
 
@@ -300,9 +320,12 @@ def effective_strategy_caps(
         raise ContractError("dispersion_cap must be in (0, 1]")
     out: dict[str, float] = {}
     for sid, card_cap in card_max_weights.items():
-        base_cap = min(float(card_cap), dispersion_cap)
-        if not 0.0 <= base_cap <= 1.0:
+        if isinstance(card_cap, bool):
+            raise ContractError(f"invalid card_max_weight for {sid}: {card_cap!r}")
+        card_val = float(card_cap)
+        if not math.isfinite(card_val) or not (0.0 <= card_val <= 1.0):
             raise ContractError(f"invalid card_max_weight for {sid}: {card_cap}")
+        base_cap = min(card_val, dispersion_cap)
         app = applicability_map.get(sid)
         multiplier = float(app.value) if app is not None else 1.0
         out[sid] = round(base_cap * _clip01(multiplier), 6)
