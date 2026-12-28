@@ -8,6 +8,7 @@ from fpe.core.contracts import DecisionLevel, RunStatus, Severity
 from fpe.core.diagnostics import DiagnosticSeverityOverrides, compile_severity_overrides
 from fpe.core.errors import PolicyError
 from fpe.core.hashing import sha256_json
+from fpe.core.numerics import is_bool_like, require_finite_float, require_strict_bool, require_strict_int
 
 # --------------------------------------------------------------------------
 # Common policy sections (W-P0-4): every decision level shares these.
@@ -119,7 +120,7 @@ def _compile_fallback_ladder(raw: Any) -> tuple[FallbackStage, ...]:
             direction = _TIGHTEN_DIRECTION.get(str(key))
             if direction is None:
                 raise PolicyError(f"unsupported fallback override key: {key}")
-            if isinstance(value, bool) or value is None:
+            if is_bool_like(value) or value is None:
                 raise PolicyError(f"fallback override {key} must be a finite number")
             numeric = float(value)
             if not math.isfinite(numeric):
@@ -161,7 +162,9 @@ def _compile_audit_tolerance(raw: Mapping[str, Any], solver_eps: float | None) -
     # 1e-5 by default: an order of magnitude looser than a typical solver's own
     # convergence tolerance (SLSQP ~1e-10, OSQP ~1e-6), so solver noise never
     # reads as an audit violation while still catching real constraint breaches.
-    absolute = float(raw.get("absolute", 1e-5))
+    absolute = require_finite_float(
+        raw.get("absolute", 1e-5), field="audit_tolerance.absolute", error_cls=PolicyError
+    )
     if not math.isfinite(absolute) or absolute <= 0:
         raise PolicyError("audit_tolerance.absolute must be finite and positive")
     if solver_eps is not None and absolute <= solver_eps:
@@ -173,8 +176,12 @@ def _compile_audit_tolerance(raw: Mapping[str, Any], solver_eps: float | None) -
 
 
 def _compile_decision_precision(raw: Mapping[str, Any]) -> DecisionPrecision:
-    weight = float(raw.get("weight", 1e-8))
-    money = float(raw.get("money", 1e-6))
+    weight = require_finite_float(
+        raw.get("weight", 1e-8), field="decision_precision.weight", error_cls=PolicyError
+    )
+    money = require_finite_float(
+        raw.get("money", 1e-6), field="decision_precision.money", error_cls=PolicyError
+    )
     if not math.isfinite(weight) or not math.isfinite(money) or weight <= 0 or money <= 0:
         raise PolicyError("decision_precision values must be finite and positive")
     return DecisionPrecision(weight=weight, money=money)
@@ -298,12 +305,24 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
     constraints = dict(raw.get("constraints") or {})
     family = dict(raw.get("family_selection") or {})
     solver_raw = dict(raw.get("solver") or {})
-    min_cash = float(constraints.get("min_cash", 0.0))
-    max_total = float(constraints.get("max_total_allocation", 1.0 - min_cash))
+    min_cash = require_finite_float(
+        constraints.get("min_cash", 0.0), field="constraints.min_cash", error_cls=PolicyError
+    )
+    max_total = require_finite_float(
+        constraints.get("max_total_allocation", 1.0 - min_cash),
+        field="constraints.max_total_allocation",
+        error_cls=PolicyError,
+    )
     if abs(max_total - (1.0 - min_cash)) > 1e-9:
         raise PolicyError("max_total_allocation must equal 1 - min_cash")
-    role_floors = {str(k): float(v) for k, v in dict(constraints.get("role_min_allocations") or {}).items()}
-    role_caps = {str(k): float(v) for k, v in dict(constraints.get("role_max_allocations") or {}).items()}
+    role_floors = {
+        str(k): require_finite_float(v, field=f"role_min_allocations[{k}]", error_cls=PolicyError)
+        for k, v in dict(constraints.get("role_min_allocations") or {}).items()
+    }
+    role_caps = {
+        str(k): require_finite_float(v, field=f"role_max_allocations[{k}]", error_cls=PolicyError)
+        for k, v in dict(constraints.get("role_max_allocations") or {}).items()
+    }
     allowed_roles = {"RETURN", "PROTECTION", "DIVERSIFICATION", "EXECUTION"}
     invalid_roles = sorted((set(role_floors) | set(role_caps)) - allowed_roles)
     if invalid_roles:
@@ -327,22 +346,61 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         if not (0.0 <= cap_val <= 1.0):
             raise PolicyError("style_group_max_allocations values must be in [0, 1]")
         style_group_caps[key] = cap_val
-    regime_scaling_enabled = bool(raw.get("regime_scaling_enabled", False))
-    dynamic_feedback_enabled = bool(raw.get("dynamic_feedback_enabled", False))
-    values = {
-        "annualization": int(raw.get("annualization", 252)),
-        "risk_aversion": float(objective.get("risk_aversion", 4.0)),
-        "tail_aversion": float(objective.get("tail_aversion", 1.0)),
-        "weight_change_penalty": float(objective.get("weight_change_penalty", 0.0)),
-        "uncertainty_penalty": float(objective.get("uncertainty_penalty", 1.645)),
-        "covariance_shrinkage": float(objective.get("covariance_shrinkage", 0.25)),
-        "cvar_alpha": float(objective.get("cvar_alpha", 0.95)),
+    regime_scaling_enabled = require_strict_bool(
+        raw.get("regime_scaling_enabled", False), field="regime_scaling_enabled", error_cls=PolicyError
+    )
+    dynamic_feedback_enabled = require_strict_bool(
+        raw.get("dynamic_feedback_enabled", False), field="dynamic_feedback_enabled", error_cls=PolicyError
+    )
+    annualization = require_strict_int(
+        raw.get("annualization", 252), field="annualization", error_cls=PolicyError
+    )
+    max_family_combinations = require_strict_int(
+        family.get("max_combinations", 256), field="family_selection.max_combinations", error_cls=PolicyError
+    )
+    max_versions_per_family = require_strict_int(
+        family.get("max_versions_per_family", 4),
+        field="family_selection.max_versions_per_family",
+        error_cls=PolicyError,
+    )
+    values: dict[str, Any] = {
+        "annualization": annualization,
+        "risk_aversion": require_finite_float(
+            objective.get("risk_aversion", 4.0), field="objective.risk_aversion", error_cls=PolicyError
+        ),
+        "tail_aversion": require_finite_float(
+            objective.get("tail_aversion", 1.0), field="objective.tail_aversion", error_cls=PolicyError
+        ),
+        "weight_change_penalty": require_finite_float(
+            objective.get("weight_change_penalty", 0.0),
+            field="objective.weight_change_penalty",
+            error_cls=PolicyError,
+        ),
+        "uncertainty_penalty": require_finite_float(
+            objective.get("uncertainty_penalty", 1.645),
+            field="objective.uncertainty_penalty",
+            error_cls=PolicyError,
+        ),
+        "covariance_shrinkage": require_finite_float(
+            objective.get("covariance_shrinkage", 0.25),
+            field="objective.covariance_shrinkage",
+            error_cls=PolicyError,
+        ),
+        "cvar_alpha": require_finite_float(
+            objective.get("cvar_alpha", 0.95), field="objective.cvar_alpha", error_cls=PolicyError
+        ),
         "max_total_allocation": max_total,
         "min_cash": min_cash,
-        "default_max_strategy_weight": float(constraints.get("default_max_strategy_weight", 0.10)),
-        "max_family_combinations": int(family.get("max_combinations", 256)),
-        "max_versions_per_family": int(family.get("max_versions_per_family", 4)),
-        "selection_epsilon": float(raw.get("selection_epsilon", 1e-6)),
+        "default_max_strategy_weight": require_finite_float(
+            constraints.get("default_max_strategy_weight", 0.10),
+            field="constraints.default_max_strategy_weight",
+            error_cls=PolicyError,
+        ),
+        "max_family_combinations": max_family_combinations,
+        "max_versions_per_family": max_versions_per_family,
+        "selection_epsilon": require_finite_float(
+            raw.get("selection_epsilon", 1e-6), field="selection_epsilon", error_cls=PolicyError
+        ),
     }
     if values["annualization"] <= 0:
         raise PolicyError("annualization must be positive")
@@ -394,8 +452,12 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         "role_min_allocations": role_floors,
         "solver": {
             "method": str(solver_raw.get("method", "SLSQP")),
-            "max_iterations": int(solver_raw.get("max_iterations", 1000)),
-            "tolerance": float(solver_raw.get("tolerance", 1e-10)),
+            "max_iterations": require_strict_int(
+                solver_raw.get("max_iterations", 1000), field="solver.max_iterations", error_cls=PolicyError
+            ),
+            "tolerance": require_finite_float(
+                solver_raw.get("tolerance", 1e-10), field="solver.tolerance", error_cls=PolicyError
+            ),
         },
     }
     # Preserve 0.1.0 policy_sha256 when Scheme A or risk-cap extensions are left at their defaults.
@@ -420,7 +482,7 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         decision_level=decision_level,
         return_column=normalized["return_column"],
         scenario_id=str(normalized["scenario_id"]) if normalized["scenario_id"] is not None else None,
-        annualization=values["annualization"],
+        annualization=annualization,
         risk_aversion=values["risk_aversion"],
         tail_aversion=values["tail_aversion"],
         weight_change_penalty=values["weight_change_penalty"],
@@ -435,8 +497,8 @@ def compile_strategy_budget_policy(raw: Mapping[str, Any]) -> StrategyBudgetPoli
         style_group_max_allocations=style_group_caps,
         regime_scaling_enabled=regime_scaling_enabled,
         dynamic_feedback_enabled=dynamic_feedback_enabled,
-        max_family_combinations=values["max_family_combinations"],
-        max_versions_per_family=values["max_versions_per_family"],
+        max_family_combinations=max_family_combinations,
+        max_versions_per_family=max_versions_per_family,
         selection_epsilon=values["selection_epsilon"],
         max_strategy_annual_vol_budget=max_vol_budget,
         max_strategy_risk_contribution=max_rc_cap,
@@ -574,14 +636,22 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
     # gets exactly P3's static behavior, and the same run replayed with
     # this flag toggled either way must still replay deterministically
     # given the same inputs (the flag is itself part of the hashed policy).
-    dynamic_feedback_enabled = bool(raw.get("dynamic_feedback_enabled", False))
+    dynamic_feedback_enabled = require_strict_bool(
+        raw.get("dynamic_feedback_enabled", False), field="dynamic_feedback_enabled", error_cls=PolicyError
+    )
 
     backend = str(solver_raw.get("backend", "CLARABEL"))
     if backend not in _ALLOWED_SOLVER_BACKENDS:
         raise PolicyError(f"unsupported solver backend: {backend}")
-    st_max_iter = int(solver_raw.get("max_iterations", 20000))
-    st_eps_abs = float(solver_raw.get("eps_abs", 1e-6))
-    st_eps_rel = float(solver_raw.get("eps_rel", 1e-6))
+    st_max_iter = require_strict_int(
+        solver_raw.get("max_iterations", 20000), field="solver.max_iterations", error_cls=PolicyError
+    )
+    st_eps_abs = require_finite_float(
+        solver_raw.get("eps_abs", 1e-6), field="solver.eps_abs", error_cls=PolicyError
+    )
+    st_eps_rel = require_finite_float(
+        solver_raw.get("eps_rel", 1e-6), field="solver.eps_rel", error_cls=PolicyError
+    )
     if st_max_iter <= 0:
         raise PolicyError("solver.max_iterations must be positive")
     if not math.isfinite(st_eps_abs) or st_eps_abs <= 0:

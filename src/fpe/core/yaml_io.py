@@ -6,20 +6,26 @@ from typing import Any, Mapping
 import yaml
 
 from fpe.core.errors import ContractError
+from fpe.core.json_io import atomic_write_text
 
 
 def load_yaml_mapping(path: Path) -> dict[str, Any]:
     if not path.exists():
         raise ContractError(f"YAML file does not exist: {path}")
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if raw is None:
+        return {}
     if not isinstance(raw, Mapping):
         raise ContractError(f"YAML root must be a mapping: {path}")
     return dict(raw)
 
 
 def write_yaml(path: Path, value: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(dict(value), allow_unicode=True, sort_keys=False), encoding="utf-8")
+    atomic_write_text(
+        path,
+        yaml.safe_dump(dict(value), allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
 
 
 def resolved_from(base_file: Path, value: str) -> Path:

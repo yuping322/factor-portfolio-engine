@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from fpe.core.json_io import dumps_strict_json
+from fpe.core.numerics import is_bool_like
 
 
 def quantize_float(value: float, precision: float) -> float:
@@ -15,9 +17,9 @@ def quantize_float(value: float, precision: float) -> float:
     Quantization is part of the published decision, not a display concern: what gets
     hashed and what gets published are the same quantized number.
     """
-    if not math.isfinite(precision) or precision <= 0:
+    if is_bool_like(precision) or not math.isfinite(precision) or precision <= 0:
         raise ValueError("precision must be finite and positive")
-    if not math.isfinite(value):
+    if is_bool_like(value) or not math.isfinite(value):
         raise ValueError(f"cannot quantize non-finite value: {value}")
     quantum = Decimal(repr(precision))
     quantized = (Decimal(repr(value)) / quantum).quantize(Decimal(1), rounding=ROUND_HALF_EVEN) * quantum
@@ -41,12 +43,11 @@ def quantize_tree(value: Any, precision: float) -> Any:
 
 
 def canonical_json_bytes(value: Any) -> bytes:
-    return json.dumps(
+    return dumps_strict_json(
         value,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
-        allow_nan=False,
     ).encode("utf-8")
 
 

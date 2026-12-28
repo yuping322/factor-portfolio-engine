@@ -12,7 +12,7 @@ from fpe.core.contracts.alpha import AlphaRow, Horizon
 from fpe.core.errors import ContractError, DataBlocked
 from fpe.core.hashing import sha256_file
 from fpe.core.provider_base import InputKind, InputRef
-from fpe.core.temporal import SnapshotHeader
+from fpe.core.temporal import SnapshotHeader, parse_iso_datetime, parse_utc_timestamp_series
 
 _REQUIRED_COLUMNS = {
     "strategy_id",
@@ -47,11 +47,11 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
     for record in frame.to_dict(orient="records"):
         if pd.isna(record["as_of"]) or pd.isna(record["known_at"]):
             raise DataBlocked("alpha snapshot contains missing as_of or known_at timestamps")
-        as_of = pd.Timestamp(record["as_of"]).to_pydatetime()
-        known_at = pd.Timestamp(record["known_at"]).to_pydatetime()
+        as_of = parse_iso_datetime(record["as_of"], field="alpha.as_of", error_cls=DataBlocked)
+        known_at = parse_iso_datetime(record["known_at"], field="alpha.known_at", error_cls=DataBlocked)
         valid_until_raw = record.get("valid_until")
         valid_until = (
-            pd.Timestamp(valid_until_raw).to_pydatetime()
+            parse_iso_datetime(valid_until_raw, field="alpha.valid_until", error_cls=DataBlocked)
             if valid_until_raw is not None and pd.notna(valid_until_raw)
             else None
         )
@@ -124,12 +124,12 @@ class AlphaSnapshotProvider:
             ) from exc
         if bounds.empty:
             raise DataBlocked("alpha snapshot contains no rows")
-        raw_as_of = bounds["as_of"].max()
-        raw_known_at = bounds["known_at"].max()
-        if pd.isna(raw_as_of) or pd.isna(raw_known_at):
-            raise DataBlocked("alpha snapshot contains missing as_of or known_at timestamps")
-        max_as_of = pd.Timestamp(raw_as_of).to_pydatetime()
-        max_known_at = pd.Timestamp(raw_known_at).to_pydatetime()
+        parsed_as_of = parse_utc_timestamp_series(bounds["as_of"], field="alpha.as_of", error_cls=DataBlocked)
+        parsed_known_at = parse_utc_timestamp_series(
+            bounds["known_at"], field="alpha.known_at", error_cls=DataBlocked
+        )
+        max_as_of = max(parsed_as_of)
+        max_known_at = max(parsed_known_at)
         return SnapshotHeader(
             schema_version="alpha_snapshot/1.0",
             source_id=f"alpha_snapshot:{ref.name}",

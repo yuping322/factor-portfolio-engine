@@ -10,7 +10,19 @@ from fpe.core.orchestrator import optimize
 
 
 def replay(run_id: str, publish_root: str | Path) -> dict[str, Any]:
-    run_path = Path(publish_root).expanduser().resolve() / run_id
+    if (
+        not isinstance(run_id, str)
+        or not run_id
+        or "/" in run_id
+        or "\\" in run_id
+        or ".." in run_id
+        or run_id.strip() != run_id
+    ):
+        raise ContractError(f"invalid run_id for replay: {run_id!r}")
+    root_path = Path(publish_root).expanduser().resolve()
+    run_path = (root_path / run_id).resolve()
+    if not run_path.is_relative_to(root_path) or run_path == root_path:
+        raise ContractError(f"run_id escapes publish_root: {run_id!r}")
     manifest_path = run_path / "manifest.json"
     resolved_spec_path = run_path / "request" / "resolved_run_spec.yaml"
     if not manifest_path.is_file() or not resolved_spec_path.is_file():
@@ -21,7 +33,9 @@ def replay(run_id: str, publish_root: str | Path) -> dict[str, Any]:
         raise ContractError("run manifest artifacts must be a mapping")
     tampered = []
     for relative, expected_hash in sorted(artifacts.items()):
-        artifact = run_path / str(relative)
+        artifact = (run_path / str(relative)).resolve()
+        if not artifact.is_relative_to(run_path):
+            raise ContractError(f"manifest artifact escapes run directory: {relative!r}")
         if not artifact.is_file() or sha256_file(artifact) != str(expected_hash):
             tampered.append(str(relative))
     if tampered:

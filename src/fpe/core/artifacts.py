@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import uuid
@@ -10,6 +9,7 @@ from typing import Any
 
 from fpe.core.errors import InfrastructureError
 from fpe.core.hashing import sha256_file
+from fpe.core.json_io import atomic_write_json
 
 
 @dataclass
@@ -21,11 +21,7 @@ class RunWriter:
 
     def write_json(self, relative: str, value: Any) -> Path:
         path = self.staging / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
-            encoding="utf-8",
-        )
+        atomic_write_json(path, value, ensure_ascii=False, sort_keys=True, indent=2)
         return path
 
     def copy_file(self, source: Path, relative: str) -> Path:

@@ -1,10 +1,115 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timezone
+from typing import Any
 
 from fpe.core.contracts import Diagnostic, RunContext, Severity
 from fpe.core.errors import ContractError, DataBlocked, TemporalError
+from fpe.core.numerics import is_bool_like
+
+
+def is_tz_aware(value: datetime) -> bool:
+    return value.tzinfo is not None and value.utcoffset() is not None
+
+
+def _is_nat_like(value: Any) -> bool:
+    if value is None:
+        return True
+    return type(value).__name__ == "NaTType" or str(value) == "NaT"
+
+
+def parse_iso_datetime(
+    value: Any,
+    *,
+    field: str,
+    error_cls: type[Exception] = TemporalError,
+) -> datetime:
+    """Parse a timezone-aware ISO-8601 datetime (or datetime/Timestamp object)."""
+    if is_bool_like(value) or _is_nat_like(value):
+        raise error_cls(f"{field} must be a timezone-aware ISO-8601 datetime, got {value!r}")
+    if isinstance(value, datetime):
+        dt = value.to_pydatetime() if hasattr(value, "to_pydatetime") else value
+    elif isinstance(value, date):
+        raise error_cls(f"{field} must include a time and timezone, got date {value!r}")
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise error_cls(f"{field} must be a non-empty ISO-8601 datetime")
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise error_cls(f"{field} is not a valid ISO-8601 datetime: {value!r}") from exc
+    else:
+        raise error_cls(f"{field} must be a timezone-aware ISO-8601 datetime, got {type(value).__name__}")
+    if not is_tz_aware(dt):
+        raise error_cls(f"{field} must include a timezone: {value!r}")
+    return dt
+
+
+def parse_datetime(value: object, field: str) -> datetime:
+    """Parse a timezone-aware ISO-8601 datetime, raising ContractError on invalid input."""
+    return parse_iso_datetime(value, field=field, error_cls=ContractError)
+
+
+def parse_timestamp_utc(
+    value: Any,
+    *,
+    field: str,
+    error_cls: type[Exception] = TemporalError,
+) -> datetime:
+    """Parse a timezone-aware datetime/Timestamp/ISO string and normalize it to UTC."""
+    return parse_iso_datetime(value, field=field, error_cls=error_cls).astimezone(timezone.utc)
+
+
+def parse_iso_date(
+    value: Any,
+    *,
+    field: str,
+    error_cls: type[Exception] = TemporalError,
+) -> date:
+    """Parse a calendar date (YYYY-MM-DD or datetime.date, rejecting datetime/bool)."""
+    if is_bool_like(value) or value is None or _is_nat_like(value):
+        raise error_cls(f"{field} must be a valid ISO date, got {value!r}")
+    if isinstance(value, datetime):
+        raise error_cls(f"{field} must be a calendar date (YYYY-MM-DD), not datetime: {value!r}")
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return date.fromisoformat(text)
+        except ValueError as exc:
+            raise error_cls(f"{field} is not a valid ISO date (YYYY-MM-DD): {value!r}") from exc
+    raise error_cls(f"{field} must be a valid ISO date, got {type(value).__name__}")
+
+
+def parse_trade_date_series(values: Any, *, field: str, error_cls: type[Exception] = DataBlocked) -> Any:
+    """Parse a pandas Series of calendar trade dates strictly (rejects numeric/bool/NaT/invalid dates)."""
+    import numbers
+
+    import pandas as pd
+
+    series = values if isinstance(values, pd.Series) else pd.Series(values)
+    if pd.api.types.is_bool_dtype(series) or pd.api.types.is_numeric_dtype(series):
+        raise error_cls(f"{field} must contain date values, not numeric/boolean dtype {series.dtype}")
+    if series.dtype == object:
+        for item in series:
+            if is_bool_like(item) or isinstance(item, numbers.Number):
+                raise error_cls(f"{field} contains numeric/boolean value {item!r} instead of a date")
+    parsed = pd.to_datetime(series, errors="coerce")
+    if parsed.isna().any():
+        raise error_cls(f"{field} contains invalid dates")
+    return parsed
+
+
+def parse_utc_timestamp_series(
+    values: Any, *, field: str, error_cls: type[Exception] = DataBlocked
+) -> list[datetime]:
+    """Parse every row in a sequence/Series to a timezone-aware UTC datetime (fail-closed on naive/NaT)."""
+    return [parse_timestamp_utc(item, field=field, error_cls=error_cls) for item in values]
 
 
 @dataclass(frozen=True)
@@ -26,9 +131,9 @@ class SnapshotHeader:
 
     def __post_init__(self) -> None:
         for field_name, value in (("as_of", self.as_of), ("known_at", self.known_at)):
-            if value.tzinfo is None:
+            if not is_tz_aware(value):
                 raise TemporalError(f"SnapshotHeader.{field_name} must include a timezone")
-        if self.valid_until is not None and self.valid_until.tzinfo is None:
+        if self.valid_until is not None and not is_tz_aware(self.valid_until):
             raise TemporalError("SnapshotHeader.valid_until must include a timezone")
         if not self.schema_version:
             raise ContractError("SnapshotHeader.schema_version is required")
@@ -89,7 +194,7 @@ def assert_row_known_at_admissible(
     component_id: str,
 ) -> None:
     """Row-level known_at must never exceed the file-level header's declared bound."""
-    if max_known_at.tzinfo is None or header_known_at.tzinfo is None:
+    if not is_tz_aware(max_known_at) or not is_tz_aware(header_known_at):
         raise TemporalError(f"{component_id}: row and header known_at timestamps must include a timezone")
     if max_known_at > header_known_at:
         raise ContractError(
@@ -101,16 +206,3 @@ def assert_row_known_at_admissible(
             f"{component_id}: a row's known_at {max_known_at.isoformat()} is after "
             f"known_at_cutoff {context.known_at_cutoff.isoformat()}"
         )
-
-
-def parse_datetime(value: object, field: str) -> datetime:
-    text = str(value or "")
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        result = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise ContractError(f"{field} must be an ISO-8601 datetime") from exc
-    if result.tzinfo is None:
-        raise ContractError(f"{field} must include a timezone")
-    return result

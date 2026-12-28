@@ -11,6 +11,7 @@ from fpe.core.hashing import sha256_file
 from fpe.core.policy import compile_policy
 from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import parse_datetime as _parse_datetime
+from fpe.core.temporal import parse_iso_date
 from fpe.core.yaml_io import load_yaml_mapping, resolved_from
 
 _LEGACY_PROVIDER_ID = "fpe.providers.strategy.short_alpha_bundle"
@@ -202,10 +203,7 @@ def load_run_spec(path: Path) -> RunSpec:
     # can be syntactically well-formed and still name an unsupported or mismatched mode.
     decision_at = _parse_datetime(raw.get("decision_at"), "decision_at")
     known_at_cutoff = _parse_datetime(raw.get("known_at_cutoff"), "known_at_cutoff")
-    try:
-        valid_from = date.fromisoformat(str(raw.get("valid_from")))
-    except ValueError as exc:
-        raise ContractError("valid_from must be an ISO date") from exc
+    valid_from = parse_iso_date(raw.get("valid_from"), field="valid_from", error_cls=ContractError)
     if valid_from < decision_at.date():
         raise ContractError("valid_from must not be before decision_at date")
     run_id = str(raw.get("run_id", "")).strip()

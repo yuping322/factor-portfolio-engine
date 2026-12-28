@@ -1096,7 +1096,7 @@ class StrategyBudgetModel:
     ) -> StrategyBudgetPolicy:
         budget_policy: StrategyBudgetPolicy = policy.extension
         values: dict[str, float] = dict(overrides)
-        updates: dict[str, float] = {}
+        updates: dict[str, Any] = {}
         if "risk_aversion_multiplier" in values:
             updates["risk_aversion"] = self._tighten(
                 budget_policy.risk_aversion, values["risk_aversion_multiplier"]

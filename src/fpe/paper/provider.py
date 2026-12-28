@@ -15,7 +15,13 @@ from fpe.core.hashing import sha256_file, sha256_json
 from fpe.core.json_io import loads_strict_json
 from fpe.core.policy import StrategyBudgetPolicy
 from fpe.core.provider_base import InputKind, InputRef
-from fpe.core.temporal import SnapshotHeader
+from fpe.core.temporal import (
+    SnapshotHeader,
+    parse_iso_datetime,
+    parse_timestamp_utc,
+    parse_trade_date_series,
+    parse_utc_timestamp_series,
+)
 from fpe.core.yaml_io import load_yaml_mapping
 from fpe.paper.types import (
     RoleEvidence,
@@ -47,15 +53,9 @@ def _load_role_evidence(path: Path, known_at_cutoff: datetime) -> dict[str, Role
     raw = load_yaml_mapping(path)
     if raw.get("schema_version") != "role_evidence_set/1.0":
         raise ContractError("role evidence must use role_evidence_set/1.0")
-    known_at_raw = raw.get("known_at")
-    if not known_at_raw:
-        raise ContractError("role evidence requires a timezone-aware known_at")
-    try:
-        known_at = datetime.fromisoformat(str(known_at_raw).replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ContractError("role evidence known_at must be an ISO-8601 datetime") from exc
-    if known_at.tzinfo is None:
-        raise ContractError("role evidence known_at must include a timezone")
+    known_at = parse_iso_datetime(
+        raw.get("known_at"), field="role evidence known_at", error_cls=ContractError
+    )
     if known_at > known_at_cutoff:
         raise DataBlocked(
             f"role evidence was not known by cutoff: {known_at.isoformat()} > {known_at_cutoff.isoformat()}"
@@ -162,7 +162,9 @@ def load_strategy_dataset(
             raise DataBlocked(f"scenario_id not found in RunBundle: {scenario_id}")
     frame = frame[frame["scenario_id"].astype(str).eq(scenario_id)].copy()
     frame["strategy_id"] = frame["strategy_id"].astype(str)
-    frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="coerce")
+    frame["trade_date"] = parse_trade_date_series(
+        frame["trade_date"], field="standalone PnL trade_date", error_cls=DataBlocked
+    )
     frame[policy.return_column] = pd.to_numeric(frame[policy.return_column], errors="coerce")
     if frame["trade_date"].isna().any() or frame[policy.return_column].isna().any():
         raise DataBlocked("standalone PnL contains invalid dates or returns")
@@ -171,11 +173,11 @@ def load_strategy_dataset(
     if bool((frame["trade_date"].dt.date > known_at_cutoff.date()).any()):
         raise DataBlocked("standalone PnL contains trade dates after known_at_cutoff")
     if "known_at" in frame.columns:
-        known_at = pd.to_datetime(frame["known_at"], errors="coerce", utc=True)
-        if known_at.isna().any():
-            raise DataBlocked("standalone PnL contains invalid known_at values")
-        cutoff = pd.Timestamp(known_at_cutoff).tz_convert("UTC")
-        if bool((known_at > cutoff).any()):
+        known_at_values = parse_utc_timestamp_series(
+            frame["known_at"], field="standalone PnL known_at", error_cls=DataBlocked
+        )
+        cutoff = parse_timestamp_utc(known_at_cutoff, field="known_at_cutoff", error_cls=DataBlocked)
+        if any(ts > cutoff for ts in known_at_values):
             raise DataBlocked("standalone PnL contains observations not known by known_at_cutoff")
     if frame.duplicated(["strategy_id", "trade_date"]).any():
         raise DataBlocked("standalone PnL has duplicate strategy/date rows")
@@ -288,15 +290,9 @@ class ShortAlphaStrategyInputsProvider:
     def header(self, ref: InputRef, context: RunContext, policy: Any) -> SnapshotHeader:
         role_evidence_path = ref.paths["role_evidence"]
         raw = load_yaml_mapping(role_evidence_path)
-        known_at_raw = raw.get("known_at")
-        if not known_at_raw:
-            raise ContractError("role evidence requires a timezone-aware known_at")
-        try:
-            known_at = datetime.fromisoformat(str(known_at_raw).replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise ContractError("role evidence known_at must be an ISO-8601 datetime") from exc
-        if known_at.tzinfo is None:
-            raise ContractError("role evidence known_at must include a timezone")
+        known_at = parse_iso_datetime(
+            raw.get("known_at"), field="role evidence known_at", error_cls=ContractError
+        )
         # Combined hash over every file backing this named input (not just
         # role_evidence), keyed by a stable logical name (never an absolute
         # path) so the same content hashes identically whether read from the

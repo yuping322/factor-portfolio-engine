@@ -9,23 +9,12 @@ from fpe.core.contracts import RunContext, StrategyContextEntry, StrategyRuntime
 from fpe.core.errors import ContractError, DataBlocked
 from fpe.core.hashing import sha256_file
 from fpe.core.provider_base import InputKind, InputRef
-from fpe.core.temporal import SnapshotHeader
+from fpe.core.temporal import SnapshotHeader, parse_iso_datetime
 from fpe.core.yaml_io import load_yaml_mapping
 
 
 def _parse_iso_datetime(value: Any, field: str) -> datetime:
-    if not value:
-        raise ContractError(f"strategy runtime context requires a timezone-aware {field}")
-    text = str(value)
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise ContractError(f"strategy runtime context {field} must be an ISO-8601 datetime") from exc
-    if parsed.tzinfo is None:
-        raise ContractError(f"strategy runtime context {field} must include a timezone")
-    return parsed
+    return parse_iso_datetime(value, field=f"strategy runtime context {field}", error_cls=ContractError)
 
 
 def _parse_float(value: Any, field: str) -> float:

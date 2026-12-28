@@ -1,12 +1,12 @@
 # pyright: reportGeneralTypeIssues=false, reportAttributeAccessIssue=false, reportArgumentType=false
 from __future__ import annotations
 
-import json
 import math
 from typing import Any, Mapping
 
 from fpe.core.contracts import RunContext
 from fpe.core.errors import ContractError
+from fpe.core.json_io import dumps_strict_json, loads_strict_json
 from fpe.paper.types import AllocationRow
 
 # pandas' dynamic column/index API is intentionally validated at runtime here.
@@ -22,7 +22,7 @@ def build_short_alpha_profile(
     optimizer_receipt_sha256: str,
 ) -> dict[str, Any]:
     try:
-        raw = json.loads(json.dumps(base_profile, allow_nan=False))
+        raw = loads_strict_json(dumps_strict_json(base_profile))
     except (TypeError, ValueError) as exc:
         raise ContractError(f"base profile must be strict JSON-serializable without NaN/Inf: {exc}") from exc
     rows = raw.get("strategies")

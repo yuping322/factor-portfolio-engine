@@ -6,6 +6,7 @@ from typing import Any, Mapping
 from fpe.core.contracts import RunContext, SymbolRestriction, TradingRestrictions
 from fpe.core.errors import ContractError
 from fpe.core.hashing import sha256_file
+from fpe.core.numerics import require_strict_bool
 from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import SnapshotHeader
 from fpe.core.temporal import parse_datetime as _parse_datetime
@@ -31,15 +32,21 @@ def load_trading_restrictions(path: Path) -> TradingRestrictions:
             raise ContractError(f"duplicate symbol in trading restrictions: {symbol}")
         per_symbol[symbol] = SymbolRestriction(
             symbol=symbol,
-            no_buy=bool(item.get("no_buy", False)),
-            no_sell=bool(item.get("no_sell", False)),
-            halted=bool(item.get("halted", False)),
-            limit_up=bool(item.get("limit_up", False)),
-            limit_down=bool(item.get("limit_down", False)),
+            no_buy=require_strict_bool(item.get("no_buy", False), field=f"restrictions[{symbol}].no_buy"),
+            no_sell=require_strict_bool(item.get("no_sell", False), field=f"restrictions[{symbol}].no_sell"),
+            halted=require_strict_bool(item.get("halted", False), field=f"restrictions[{symbol}].halted"),
+            limit_up=require_strict_bool(
+                item.get("limit_up", False), field=f"restrictions[{symbol}].limit_up"
+            ),
+            limit_down=require_strict_bool(
+                item.get("limit_down", False), field=f"restrictions[{symbol}].limit_down"
+            ),
             borrow_available_qty=_as_float(
                 item.get("borrow_available_qty", 0.0), f"per_symbol[{symbol}].borrow_available_qty"
             ),
-            short_allowed=bool(item.get("short_allowed", False)),
+            short_allowed=require_strict_bool(
+                item.get("short_allowed", False), field=f"restrictions[{symbol}].short_allowed"
+            ),
             borrow_rate_annual=_as_float(
                 item.get("borrow_rate_annual", 0.0), f"per_symbol[{symbol}].borrow_rate_annual"
             ),

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from typing import Mapping
+from typing import Any, Mapping
 
 import numpy as np
 
@@ -1024,7 +1024,7 @@ class StockTargetModel:
     ) -> StockTargetPolicy:
         stock_policy: StockTargetPolicy = policy.extension
         values = dict(overrides)
-        updates: dict[str, float] = {}
+        updates: dict[str, Any] = {}
         if "risk_aversion_multiplier" in values:
             base = stock_policy.risk_aversion or 1e-3
             updates["risk_aversion"] = base * float(values["risk_aversion_multiplier"])

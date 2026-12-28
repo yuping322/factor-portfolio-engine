@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from fpe.api import PortfolioEngine
 from fpe.core.errors import FpeError
+from fpe.core.json_io import dumps_strict_json
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -23,7 +23,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _print(value: Any) -> None:
-    print(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False))
+    print(dumps_strict_json(value, ensure_ascii=False, sort_keys=True, indent=2))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _print(engine.replay(args.run_id, args.publish_root))
     except FpeError as exc:
-        print(json.dumps({"status": "ERROR", "code": exc.code, "message": str(exc)}), file=sys.stderr)
+        print(dumps_strict_json({"status": "ERROR", "code": exc.code, "message": str(exc)}), file=sys.stderr)
         return 2
     return 0
 

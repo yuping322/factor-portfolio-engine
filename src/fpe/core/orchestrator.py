@@ -261,7 +261,7 @@ def _solve_with_fallback_ladder(
             )
             continue
 
-        solution = replace(solution, status=stage.status_on_success)  # type: ignore[type-var]
+        solution = replace(solution, status=stage.status_on_success)
         if stage.stage != "PRIMARY":
             diagnostics.append(
                 make_diagnostic(

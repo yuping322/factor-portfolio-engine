@@ -78,9 +78,10 @@ def merge_horizons(
         mean_return = sum(a.expected_return for a in exact) / len(exact)
         mean_conf = sum(a.confidence for a in exact) / len(exact)
         return HorizonAdjusted(expected_return=mean_return, variance=0.0, confidence=mean_conf)
-    weights = [1.0 / a.variance for a in adjusted]
+    min_var = min(a.variance for a in adjusted)
+    weights = [min_var / a.variance for a in adjusted]
     total_weight = sum(weights)
     expected_return = sum(w * a.expected_return for w, a in zip(weights, adjusted)) / total_weight
     confidence = sum(w * a.confidence for w, a in zip(weights, adjusted)) / total_weight
-    variance = 1.0 / total_weight
+    variance = min_var / total_weight
     return HorizonAdjusted(expected_return=expected_return, variance=variance, confidence=confidence)

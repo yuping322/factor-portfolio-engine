@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Mapping
 
 from fpe.core.errors import ContractError
+from fpe.core.numerics import require_finite_float
 
 _ALLOWED_APPROVAL_STATES = (
     "DRAFT",
@@ -53,7 +54,8 @@ class ApprovedBounds:
                 raise ContractError(f"approved_bounds.{name} must be finite and non-negative")
 
     def clamp_applicability(self, value: float) -> float:
-        return min(max(value, self.min_applicability), self.max_applicability)
+        parsed = require_finite_float(value, field="ApprovedBounds.applicability")
+        return min(max(parsed, self.min_applicability), self.max_applicability)
 
 
 @dataclass(frozen=True)
@@ -77,19 +79,16 @@ class ThresholdCondition:
             raise ContractError("ThresholdCondition.threshold must be finite")
 
     def triggered(self, observed: float) -> bool:
-        if not math.isfinite(observed):
-            raise ContractError(
-                f"ThresholdCondition.triggered requires finite observed value, got {observed}"
-            )
+        value = require_finite_float(observed, field=f"ThresholdCondition({self.metric}).observed")
         if self.operator == "lt":
-            return observed < self.threshold
+            return value < self.threshold
         if self.operator == "lte":
-            return observed <= self.threshold
+            return value <= self.threshold
         if self.operator == "gt":
-            return observed > self.threshold
+            return value > self.threshold
         if self.operator == "gte":
-            return observed >= self.threshold
-        return observed == self.threshold
+            return value >= self.threshold
+        return value == self.threshold
 
 
 @dataclass(frozen=True)

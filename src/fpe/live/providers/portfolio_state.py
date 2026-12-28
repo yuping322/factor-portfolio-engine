@@ -6,6 +6,7 @@ from typing import Any, Mapping
 from fpe.core.contracts import Holding, PendingOrder, PortfolioState, RunContext
 from fpe.core.errors import ContractError
 from fpe.core.hashing import sha256_file
+from fpe.core.numerics import require_strict_bool
 from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import SnapshotHeader
 from fpe.core.temporal import parse_datetime as _parse_datetime
@@ -50,7 +51,9 @@ def load_portfolio_state(path: Path) -> PortfolioState:
             asset_class=str(item.get("asset_class", "EQUITY")),
             currency=str(item.get("currency", "CNY")),
             multiplier=_as_float(item.get("multiplier", 1.0), f"holding[{symbol}].multiplier"),
-            allow_short=bool(item.get("allow_short", False)),
+            allow_short=require_strict_bool(
+                item.get("allow_short", False), field=f"holdings[{symbol}].allow_short"
+            ),
         )
     raw_pending = raw.get("pending_orders") or []
     if not isinstance(raw_pending, list):
