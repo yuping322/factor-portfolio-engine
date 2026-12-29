@@ -245,7 +245,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6" },
-    { name = "quant-core", git = "https://github.com/yuping322/quant-core.git?rev=6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f" },
+    { name = "quant-core", git = "https://github.com/yuping322/quant-core.git?rev=20244b48b6d54d43bb3f12a463eb6af726a792f8" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
     { name = "scipy", specifier = ">=1.10" },
 ]
@@ -926,8 +926,8 @@ wheels = [
 
 [[package]]
 name = "quant-core"
-version = "1.0.2"
-source = { git = "https://github.com/yuping322/quant-core.git?rev=6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f#6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f" }
+version = "2.0.0"
+source = { git = "https://github.com/yuping322/quant-core.git?rev=20244b48b6d54d43bb3f12a463eb6af726a792f8#20244b48b6d54d43bb3f12a463eb6af726a792f8" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },

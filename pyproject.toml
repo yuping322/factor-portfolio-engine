@@ -16,9 +16,9 @@ dependencies = [
   "pyarrow>=14",
   "pyyaml>=6",
   "scipy>=1.10",
-  # Pinned to the tagged quant-core v1.0.2 release commit SHA. Bump this SHA
+  # Pinned to the tagged quant-core v2.0.0 release commit SHA. Bump this SHA
   # deliberately, not as a side effect of an unrelated change.
-  "quant-core @ git+https://github.com/yuping322/quant-core.git@6dbe3f677045c0a8dec0e05a2ebc2a66fc53ce0f",
+  "quant-core @ git+https://github.com/yuping322/quant-core.git@20244b48b6d54d43bb3f12a463eb6af726a792f8",
 ]
 
 [project.optional-dependencies]
