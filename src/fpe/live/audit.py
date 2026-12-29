@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
+import pandas as pd
 
 from fpe.core.contracts import AuditResult
 from fpe.core.errors import ContractError
 from fpe.core.json_io import loads_strict_json
 from fpe.core.numerics import require_strict_bool
 from fpe.core.policy import StockTargetPolicy
+from fpe.core.temporal import parse_datetime
 from fpe.core.yaml_io import load_yaml_mapping
 
 
@@ -235,6 +238,72 @@ def _audit_risk_envelope(
             violations.append("INVALID_RISK_MODEL")
 
 
+def _audit_approvals(
+    release_path: Path,
+    alpha_path: Path,
+    decision_at: datetime,
+    known_at_cutoff: datetime,
+    nav: float,
+    currency: str,
+    weights: Mapping[str, float],
+    violations: list[str],
+) -> dict[str, Any]:
+    """Read the raw passport and Alpha again. Never trust solver memberships or caps."""
+    raw = load_yaml_mapping(release_path)
+    known = parse_datetime(raw.get("known_at"), "strategy_release.known_at")
+    if known > min(known_at_cutoff, decision_at):
+        violations.append("FUTURE_STRATEGY_RELEASE")
+    groups: dict[str, set[str]] = {}
+    caps: dict[str, tuple[float, str]] = {}
+
+    def collect(sid: str, source: str, fields: Mapping[str, Any]) -> None:
+        for key in ("max_gross_capacity", "max_gross_capacity_cny"):
+            value = fields.get(key)
+            if value is None:
+                continue
+            amount = _finite_float(value, key)
+            unit = "CNY" if key.endswith("_cny") else str(fields.get("base_currency", "CNY")).strip().upper()
+            if amount < 0 or not currency or unit != currency:
+                raise ValueError(f"invalid capacity or currency for {sid}")
+            candidate = (amount, f"{source}.{key}")
+            caps[sid] = min(caps.get(sid, candidate), candidate)
+
+    frame = pd.read_parquet(alpha_path)
+    used = set(frame["strategy_id"].astype(str))
+    if not used or "symbol" not in frame:
+        raise ValueError("missing approval coverage data")
+    for item in raw["releases"]:
+        sid = str(item["strategy_id"])
+        if sid not in used or item["approval_state"] not in ("ACTIVE", "PAPER"):
+            continue
+        if sid in groups:
+            raise ValueError(f"duplicate release: {sid}")
+        groups[sid] = set()
+        if parse_datetime(item["approved_at"], "approved_at") > min(known, known_at_cutoff, decision_at):
+            violations.append(f"FUTURE_APPROVAL:{sid}")
+        if (
+            item.get("expires_at") is not None
+            and parse_datetime(item["expires_at"], "expires_at") < decision_at
+        ):
+            violations.append(f"EXPIRED_APPROVAL:{sid}")
+        collect(sid, "release", item.get("approved_bounds") or {})
+    columns = ["strategy_id", "symbol"] + [
+        k for k in ("max_gross_capacity", "max_gross_capacity_cny", "base_currency") if k in frame
+    ]
+    for row in frame.filter(items=columns).to_dict(orient="records"):
+        sid = str(row["strategy_id"])
+        if sid in groups:
+            groups[sid].add(str(row["symbol"]))
+            collect(sid, "alpha", {str(k): v for k, v in row.items() if pd.notna(v)})
+    report = {}
+    for sid, (amount, source) in sorted(caps.items()):
+        gross = math.fsum(abs(weights.get(symbol, 0.0)) for symbol in sorted(groups[sid])) * nav
+        if gross > amount and not math.isclose(gross, amount, rel_tol=1e-12):
+            violations.append(f"GROSS_CAPACITY_EXCEEDED:{sid}")
+        report[sid] = {"limit": amount, "gross": gross, "currency": currency, "source": source}
+    return report
+
+
 def independent_audit_stock_target(
     *,
     rows: tuple[Mapping[str, Any], ...],
@@ -244,6 +313,10 @@ def independent_audit_stock_target(
     tolerance: float,
     risk_model_path: Path | None = None,
     cost_model_path: Path | None = None,
+    release_path: Path | None = None,
+    alpha_path: Path | None = None,
+    decision_at: datetime | None = None,
+    known_at_cutoff: datetime | None = None,
 ) -> AuditResult:
     """Re-derives STOCK_TARGET's hard constraints independently from raw
     input files (portfolio_state.yaml, restrictions.yaml, and optional
@@ -399,6 +472,25 @@ def independent_audit_stock_target(
         if turnover_total > max_turnover + tolerance:
             violations.append("TURNOVER_EXCEEDED")
 
+    capacity_report: dict[str, Any] = {}
+    if release_path is not None or alpha_path is not None:
+        if release_path is None or alpha_path is None or decision_at is None or known_at_cutoff is None:
+            violations.append("MISSING_APPROVAL_INPUT")
+        else:
+            try:
+                capacity_report = _audit_approvals(
+                    release_path,
+                    alpha_path,
+                    decision_at,
+                    known_at_cutoff,
+                    nav,
+                    str(portfolio_raw.get("base_currency", "CNY")).strip().upper(),
+                    weights_by_symbol,
+                    violations,
+                )
+            except (OSError, KeyError, TypeError, ValueError, OverflowError, ContractError, AttributeError):
+                violations.append("INVALID_APPROVAL_INPUT")
+
     if risk_model_path is not None:
         try:
             _audit_risk_envelope(
@@ -423,6 +515,7 @@ def independent_audit_stock_target(
             "schema_version": "constraint_audit_stock_target/1.0",
             "total_allocation": total,
             "total_turnover": turnover_total,
+            **({"strategy_gross_capacity": capacity_report} if capacity_report else {}),
             "tolerance": tolerance,
         },
     )

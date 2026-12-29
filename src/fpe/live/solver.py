@@ -11,6 +11,7 @@ from quant_core.risk.covariance import project_psd
 
 from fpe.core.errors import SolverFailure
 from fpe.core.policy import StockTargetPolicy
+from fpe.live.alpha.capacity import GrossLimit
 
 _SOLVER_MAP = {"OSQP": cp.OSQP, "CLARABEL": cp.CLARABEL}
 
@@ -60,6 +61,7 @@ class StockTargetProblemData:
     style_normalize_by_invested: bool = False
     impact_exponent: float | np.ndarray = 2.0
     buy_tax: float = 0.0
+    gross_limits: tuple[GrossLimit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -257,6 +259,11 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         turnover <= data.participation_cap,
     ]
     named_extra_constraints: list[tuple[str, Any]] = []
+
+    for limit in data.gross_limits:
+        bound = cp.sum(x[list(limit.indices)]) <= limit.max_weight
+        constraints.append(bound)
+        named_extra_constraints.append((f"gross_capacity:{limit.strategy_id}", bound))
 
     not_buy = np.where(~data.buy_allowed)[0]
     if not_buy.size:

@@ -213,6 +213,10 @@ def _run_independent_audit(
         risk_ref = prepared.spec.inputs.get("risk_model")
         cost_ref = prepared.spec.inputs.get("cost_model")
         return independent_audit_stock_target(
+            release_path=prepared.spec.inputs["strategy_release"].primary_path,
+            alpha_path=prepared.spec.inputs["alpha"].primary_path,
+            decision_at=prepared.spec.context.decision_at,
+            known_at_cutoff=prepared.spec.context.known_at_cutoff,
             rows=tuple(rows),
             portfolio_state_path=portfolio_ref.primary_path,
             restrictions_path=restrictions_ref.primary_path,

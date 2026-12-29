@@ -12,6 +12,7 @@ from fpe.core.contracts.strategy import (
 )
 from fpe.core.errors import ContractError
 from fpe.core.hashing import sha256_file
+from fpe.core.numerics import require_finite_float
 from fpe.core.provider_base import InputKind, InputRef
 from fpe.core.temporal import SnapshotHeader
 from fpe.core.temporal import parse_datetime as _parse_datetime
@@ -69,12 +70,16 @@ def load_strategy_release_set(path: Path) -> StrategyReleaseSet:
                     else None
                 ),
                 max_gross_capacity_cny=(
-                    float(bounds_raw["max_gross_capacity_cny"])
+                    require_finite_float(
+                        bounds_raw["max_gross_capacity_cny"], field="approved_bounds.max_gross_capacity_cny"
+                    )
                     if bounds_raw.get("max_gross_capacity_cny") is not None
                     else None
                 ),
                 max_gross_capacity=(
-                    float(bounds_raw["max_gross_capacity"])
+                    require_finite_float(
+                        bounds_raw["max_gross_capacity"], field="approved_bounds.max_gross_capacity"
+                    )
                     if bounds_raw.get("max_gross_capacity") is not None
                     else None
                 ),

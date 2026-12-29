@@ -70,6 +70,10 @@ def load_alpha_rows(path: Path, *, known_at_cutoff: datetime) -> tuple[AlphaRow,
             ext_val = record.get(ext_key)
             if ext_val is not None and pd.notna(ext_val):
                 extensions[ext_key] = str(ext_val)
+        # Keep numeric types so the capacity parser can reject boolean bounds.
+        for key in ("max_gross_capacity_cny", "max_gross_capacity", "base_currency"):
+            if key in record and pd.notna(record[key]):
+                extensions[key] = record[key]
         row = AlphaRow(
             strategy_id=str(record["strategy_id"]),
             strategy_version=str(record["strategy_version"]),

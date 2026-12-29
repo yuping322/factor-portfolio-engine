@@ -267,3 +267,107 @@ def test_stock_target_determinism_same_input_same_decision_hash(tmp_path: Path) 
     second = engine.optimize(run_spec, publish=False)
     assert first.decision_sha256 == second.decision_sha256
     assert first.portfolio_release["rows"] == second.portfolio_release["rows"]
+
+
+def _amend_release(directory: Path, **changes) -> None:
+    path = directory / "strategy_release.yaml"
+    raw = yaml.safe_load(path.read_text())
+    raw["releases"][0].update(changes)
+    _write_yaml(path, raw)
+
+
+@pytest.mark.parametrize("approval", ["2027-02-01T00:00:00Z", "2026-09-02T00:00:01Z"])
+def test_future_approval_never_published(tmp_path: Path, approval: str) -> None:
+    spec = _build_scenario(tmp_path)
+    _amend_release(tmp_path, approved_at=approval)
+    with pytest.raises(ContractError, match="approved_at"):
+        PortfolioEngine().optimize(spec)
+    assert not (tmp_path / "runs" / "st-e2e").exists()
+
+
+@pytest.mark.parametrize("amount", [0.0, 0.001, 1.0, 10_000.0])
+def test_currency_caps_apply_to_aggregate_and_replay(tmp_path: Path, amount: float) -> None:
+    spec = _build_scenario(tmp_path)
+    _amend_release(
+        tmp_path,
+        approved_at="2026-09-02T08:00:00+08:00",
+        approved_bounds={"max_gross_capacity_cny": amount, "max_gross_capacity": amount + 1},
+    )
+    engine = PortfolioEngine()
+    result = engine.optimize(spec)
+    gross = sum(abs(row["target_weight"]) for row in result.portfolio_release["rows"]) * 10_000_000
+    assert gross <= amount + 1e-8
+    if amount >= 10_000:
+        assert gross > 0
+    report = json.loads((result.run_path / "audit" / "constraint_audit.json").read_text())
+    cap = report["detail"]["strategy_gross_capacity"]["mom_1"]
+    assert cap["source"] == "release.max_gross_capacity_cny"
+    assert cap["gross"] == pytest.approx(gross)
+    assert engine.replay("st-e2e", tmp_path / "runs")["status"] == "MATCH"
+
+
+def test_alpha_capacity_shared_names_and_multiple_horizons(tmp_path: Path) -> None:
+    spec = _build_scenario(tmp_path)
+    release = tmp_path / "strategy_release.yaml"
+    raw = yaml.safe_load(release.read_text())
+    primary = raw["releases"][0]
+    primary["approved_horizons"].append("20D")
+    primary["approved_bounds"]["max_gross_capacity"] = 50_000.0
+    raw["releases"].append(
+        dict(primary, strategy_id="overlap", approved_bounds={"max_gross_capacity_cny": 0})
+    )
+    _write_yaml(release, raw)
+    alpha = tmp_path / "alpha.parquet"
+    df = pd.read_parquet(alpha)
+    other = df.iloc[1:2].assign(strategy_id="overlap", symbol="SYM_C")
+    extra = df.iloc[:1].assign(horizon="20D", max_gross_capacity_cny=10_000.0)
+    pd.concat([df, other, extra], ignore_index=True).to_parquet(alpha, index=False)
+    out = PortfolioEngine().optimize(spec)
+    weights = {row["symbol"]: row["target_weight"] for row in out.portfolio_release["rows"]}
+    assert weights["SYM_C"] == 0
+    assert 0 < weights["SYM_A"] <= 0.001
+    report = json.loads((out.run_path / "audit" / "constraint_audit.json").read_text())
+    cap = report["detail"]["strategy_gross_capacity"]["mom_1"]
+    assert cap["source"] == "alpha.max_gross_capacity_cny"
+    assert cap["gross"] == pytest.approx(sum(abs(w) for w in weights.values()) * 10_000_000)
+
+
+@pytest.mark.parametrize(
+    "bounds", [{"max_gross_capacity": 1, "base_currency": "USD"}, {"max_gross_capacity_cny": True}]
+)
+def test_currency_mismatch_and_bool_blocked(tmp_path: Path, bounds: dict) -> None:
+    spec = _build_scenario(tmp_path)
+    _amend_release(tmp_path, approved_bounds=bounds)
+    with pytest.raises(ContractError, match="max_gross_capacity"):
+        PortfolioEngine().validate(spec)
+
+
+def test_independent_gate_reads_approval_and_limit_again(tmp_path: Path) -> None:
+    from fpe.core.orchestrator import _run_independent_audit, prepare
+
+    spec = _build_scenario(tmp_path)
+    run = prepare(spec)
+    solution = run.model.optimize(run.spec.context, run.inputs, run.policy)
+    assert sum(row.target_weight for row in solution.rows) > 0.001
+    _amend_release(
+        tmp_path, approved_at="2027-02-01T00:00:00Z", approved_bounds={"max_gross_capacity_cny": 1}
+    )
+    audit = _run_independent_audit(run, solution)
+    assert not audit.passed
+    assert set(audit.violations) == {"FUTURE_APPROVAL:mom_1", "GROSS_CAPACITY_EXCEEDED:mom_1"}
+
+
+def test_fallback_cannot_keep_unapproved_exposure(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from fpe.core.errors import AuditFailure
+    from fpe.core.orchestrator import prepare
+
+    spec = _build_scenario(
+        tmp_path, holdings=[{"symbol": "SYM_A", "quantity": 100.0, "sellable_quantity": 100.0, "price": 10.0}]
+    )
+    _amend_release(tmp_path, approved_bounds={"max_gross_capacity_cny": 1})
+    run = prepare(spec)
+    hold = replace(run.policy.fallback_ladder[0], objective="MINIMIZE_DEVIATION_FROM_CURRENT")
+    with pytest.raises(AuditFailure, match="GROSS_CAPACITY_EXCEEDED"):
+        run.model.fallback_solution(run.spec.context, run.inputs, run.policy, hold)

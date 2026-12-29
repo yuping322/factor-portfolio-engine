@@ -25,10 +25,15 @@ from fpe.core.contracts.alpha import AlphaRow
 from fpe.core.decision_spi import DecisionInputs
 from fpe.core.degradation import apply_bounded_degradation
 from fpe.core.diagnostics import DiagnosticCode, make_diagnostic
-from fpe.core.errors import AuditFailure, ModelBlocked, SolverFailure
+from fpe.core.errors import AuditFailure, ContractError, ModelBlocked, SolverFailure
 from fpe.core.hashing import quantize_float
 from fpe.core.policy import CompiledPolicy, FallbackStage, StockTargetPolicy
-from fpe.live.alpha.capacity import effective_adv_fraction, effective_position_capacity
+from fpe.live.alpha.capacity import (
+    GrossLimit,
+    effective_adv_fraction,
+    effective_position_capacity,
+    strategy_gross_limits,
+)
 from fpe.live.alpha.composite import CompositeAlphaRow, synthesize_composite_alpha
 from fpe.live.alpha.horizon import HorizonMergeMode
 from fpe.live.market_context.applicability import (
@@ -153,6 +158,7 @@ def _build_problem_data(
     policy: StockTargetPolicy,
     alpha_position_caps: Mapping[str, float] | None = None,
     alpha_adv_fractions: Mapping[str, float] | None = None,
+    gross_limits: tuple[GrossLimit, ...] = (),
 ) -> StockTargetProblemData:
     n = len(universe)
     alpha = np.zeros(n)
@@ -264,6 +270,7 @@ def _build_problem_data(
             2.0 if np.allclose(impact_exponents, 2.0, atol=1e-12, rtol=0.0) else impact_exponents
         ),
         max_total_allocation=max_total_allocation,
+        gross_limits=gross_limits,
         max_turnover=restrictions.max_turnover,
         sector_matrix=sector_matrix,
         sector_names=sector_names,
@@ -294,6 +301,10 @@ def _self_audit(
     total = float(weights.sum())
     if total > data.max_total_allocation + tolerance:
         violations.append("TOTAL_ALLOCATION_EXCEEDED")
+    for limit in data.gross_limits:
+        gross = math.fsum(abs(float(weights[i])) for i in limit.indices)
+        if gross > limit.max_weight and not math.isclose(gross, limit.max_weight, rel_tol=1e-12):
+            violations.append(f"GROSS_CAPACITY_EXCEEDED:{limit.strategy_id}")
     over_cap = np.where(weights > data.caps + tolerance)[0]
     for index in over_cap:
         violations.append(f"POSITION_CAP_EXCEEDED:{data.symbols[index]}")
@@ -403,6 +414,18 @@ class StockTargetModel:
             release = release_set.releases.get(row.strategy_id)
             if release is None or not release.is_runnable:
                 continue
+            if release.approved_at > min(release_set.known_at, context.known_at_cutoff, context.decision_at):
+                return ValidationResult(
+                    ok=False,
+                    diagnostics=(
+                        make_diagnostic(
+                            DiagnosticCode.STALE_INPUT,
+                            component_id=_COMPONENT_ID,
+                            message=f"strategy {row.strategy_id} approved_at {release.approved_at.isoformat()} is after release knowledge or decision cutoff",
+                            severity=Severity.BLOCK,
+                        ),
+                    ),
+                )
             if release.is_expired_at(context.decision_at) and release.expires_at is not None:
                 return ValidationResult(
                     ok=False,
@@ -513,6 +536,20 @@ class StockTargetModel:
                         ),
                     ),
                 )
+        try:
+            strategy_gross_limits(alpha_rows, release_set, portfolio_state, risk_model.symbols)
+        except ContractError as exc:
+            return ValidationResult(
+                ok=False,
+                diagnostics=(
+                    make_diagnostic(
+                        DiagnosticCode.DATA_QUALITY_BLOCKED,
+                        component_id=_COMPONENT_ID,
+                        message=str(exc),
+                        severity=Severity.BLOCK,
+                    ),
+                ),
+            )
         held_symbols = set(portfolio_state.holdings) | {o.symbol for o in portfolio_state.pending_orders}
         universe = set(risk_model.symbols)
         uncovered = sorted(held_symbols - universe)
@@ -585,6 +622,7 @@ class StockTargetModel:
             policy=stock_policy,
             alpha_position_caps=alpha_pos_caps,
             alpha_adv_fractions=alpha_adv_caps,
+            gross_limits=strategy_gross_limits(alpha_rows, release_set, portfolio_state, universe),
         )
         outcome = solve_stock_target(data, stock_policy)
 
@@ -798,6 +836,20 @@ class StockTargetModel:
                                 float(weights[idx]) + steps_to_add * step, precision
                             )
                             turnover_excess = float(np.abs(weights - data.current).sum()) - data.max_turnover
+        # Unlike a weight tolerance, even one extra step can exceed a small
+        # currency mandate. Trim only numerical drift, never relax a sell lock.
+        for limit in data.gross_limits:
+            indices = list(limit.indices)
+            excess = float(weights[indices].sum()) - limit.max_weight
+            if not 0 < excess <= tol + len(indices) * step:
+                continue
+            for i in sorted(indices, key=lambda i: (weights[i] <= data.current[i], -weights[i], i)):
+                if excess <= 0:
+                    break
+                floor = _quantize_ceil(float(min_bounds[i]), step)
+                desired = _quantize_floor(max(0.0, float(weights[i]) - excess), step)
+                weights[i] = min(weights[i], max(floor, desired))
+                excess = float(weights[indices].sum()) - limit.max_weight
         audit = _self_audit(weights, data, tolerance=tol)
 
         rows = []
@@ -894,6 +946,7 @@ class StockTargetModel:
             policy=stock_policy,
             alpha_position_caps=alpha_pos_caps,
             alpha_adv_fractions=alpha_adv_caps,
+            gross_limits=strategy_gross_limits(alpha_rows, release_set, portfolio_state, universe),
         )
         row_by_symbol: dict[str, float] = {}
         structural_violations: list[str] = []
@@ -961,6 +1014,7 @@ class StockTargetModel:
             policy=stock_policy,
             alpha_position_caps=alpha_pos_caps,
             alpha_adv_fractions=alpha_adv_caps,
+            gross_limits=strategy_gross_limits(alpha_rows, release_set, portfolio_state, universe),
         )
 
         reductions = np.zeros(len(universe))

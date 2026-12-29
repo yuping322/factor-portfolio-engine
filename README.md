@@ -90,6 +90,16 @@ sensitivity}.json` are not yet populated (see the implementation plan's P3/P4 no
 
 ## Current scope and target scope
 
+For `STOCK_TARGET`, a runnable strategy's approval must be known by the release timestamp,
+the data cutoff and the decision. Gross capacities on release bounds and Alpha rows are
+amounts. `max_gross_capacity_cny` uses CNY and `max_gross_capacity` uses the declared
+`base_currency` (default CNY). A currency mismatch blocks the run. Each strategy's
+tightest amount applies to the sum of absolute target weights on its distinct Alpha
+symbols times account NAV. Shared symbols count in full for each strategy because
+the net portfolio has no strategy lots. The independent audit reads the raw files
+again and records the binding amount, source and realized gross in
+`audit/constraint_audit.json`. The same limits apply to fallbacks and replay.
+
 `STOCK_TARGET` has no measured evidence sample feed. It records zero observations and
 reports `INSUFFICIENT_EVIDENCE` for runnable strategies. The existing 0.3 ceiling applies
 before clamping to the release's approved bounds. Neutral regime and evidence multipliers
