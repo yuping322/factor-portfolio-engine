@@ -25,7 +25,7 @@ from fpe.core.contracts.alpha import AlphaRow
 from fpe.core.decision_spi import DecisionInputs
 from fpe.core.degradation import apply_bounded_degradation
 from fpe.core.diagnostics import DiagnosticCode, make_diagnostic
-from fpe.core.errors import AuditFailure, ModelBlocked
+from fpe.core.errors import AuditFailure, ModelBlocked, SolverFailure
 from fpe.core.hashing import quantize_float
 from fpe.core.policy import CompiledPolicy, FallbackStage, StockTargetPolicy
 from fpe.live.alpha.capacity import effective_adv_fraction, effective_position_capacity
@@ -37,7 +37,7 @@ from fpe.live.market_context.applicability import (
     compute_applicability,
 )
 from fpe.live.netting import suggest_cancellations
-from fpe.live.solver import StockTargetProblemData, solve_stock_target
+from fpe.live.solver import StockTargetProblemData, require_risk_inputs, solve_stock_target
 from fpe.live.types import StockTargetRow, StockTargetSolution
 
 _COMPONENT_ID = "fpe.decision.stock_target"
@@ -279,6 +279,10 @@ def _self_audit(
     *,
     tolerance: float,
 ) -> dict[str, object]:
+    try:
+        require_risk_inputs(data)
+    except (SolverFailure, ValueError, TypeError) as exc:
+        raise AuditFailure("INVALID_RISK_MODEL") from exc
     violations: list[str] = []
     if not np.isfinite(weights).all():
         violations.append("NON_FINITE_WEIGHT")

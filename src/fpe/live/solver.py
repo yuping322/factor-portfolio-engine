@@ -88,6 +88,43 @@ def _broadcast_bound(bound: float | np.ndarray, size: int, name: str) -> np.ndar
     return out
 
 
+def require_risk_inputs(data: StockTargetProblemData, policy: StockTargetPolicy | None = None) -> None:
+    """Reject unverifiable limits, including in fallback and post-rounding audits."""
+    sector = data.max_sector_weight is not None or (
+        policy is not None and policy.max_sector_weight is not None
+    )
+    deviation = data.max_sector_dev is not None or (
+        policy is not None and policy.max_sector_deviation is not None
+    )
+    style = data.style_limit is not None or (policy is not None and policy.style_exposure_limit is not None)
+    n = len(data.symbols)
+    if sector or deviation:
+        matrix = np.asarray(data.sector_matrix, dtype=float)
+        if (
+            matrix.ndim != 2
+            or matrix.shape[1] != n
+            or not matrix.shape[0]
+            or not np.isfinite(matrix).all()
+            or np.any(matrix < 0)
+            or not np.all(np.any(matrix > 0, axis=0))
+        ):
+            raise SolverFailure("sector_matrix must cover every symbol for active sector limits")
+    if style:
+        matrix = np.asarray(data.style_matrix, dtype=float)
+        if matrix.ndim != 2 or matrix.shape[0] != n or not matrix.shape[1] or not np.isfinite(matrix).all():
+            raise SolverFailure("active style limits: missing, empty or non-finite style_matrix")
+    if data.benchmark_weights is not None:
+        benchmark_arr = np.asarray(data.benchmark_weights, dtype=float)
+        if benchmark_arr.shape != (n,):
+            raise SolverFailure(
+                f"benchmark_weights shape {benchmark_arr.shape} does not match universe size {n}"
+            )
+        if not np.isfinite(benchmark_arr).all():
+            raise SolverFailure("benchmark_weights must be finite")
+    if deviation and data.benchmark_weights is None:
+        raise SolverFailure("max_sector_dev constraint requires benchmark_weights")
+
+
 def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) -> SolveOutcome:
     """Long-only stock-target convex QP: x >= 0 throughout (no short positions).
     Gross exposure equals sum(x), so sum(x) <= max_total_allocation preserves
@@ -99,6 +136,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     if n == 0:
         raise SolverFailure("stock target problem has no symbols in its universe")
 
+    require_risk_inputs(data, policy)
     for arr_name, arr_val in (
         ("alpha", data.alpha),
         ("composite_variance", data.composite_variance),
@@ -229,14 +267,7 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
 
     benchmark: np.ndarray | None = None
     if data.benchmark_weights is not None:
-        benchmark_arr = np.asarray(data.benchmark_weights, dtype=float)
-        if benchmark_arr.shape != (n,):
-            raise SolverFailure(
-                f"benchmark_weights shape {benchmark_arr.shape} does not match universe size {n}"
-            )
-        if not np.isfinite(benchmark_arr).all():
-            raise SolverFailure("benchmark_weights must be finite")
-        benchmark = benchmark_arr
+        benchmark = np.asarray(data.benchmark_weights, dtype=float)
 
     effective_max_sector_weight = (
         data.max_sector_weight if data.max_sector_weight is not None else policy.max_sector_weight

@@ -1011,3 +1011,33 @@ def test_positive_allocations_require_eligible_versioned_evidence(tmp_path: Path
         assert "MISSING_EVIDENCE_ID:s" in check(evidence_id=invalid)
         with pytest.raises(ContractError, match="evidence_id"):
             _load_role_evidence(tmp_path / "roles.yaml", T0)
+
+
+@pytest.mark.parametrize("key", ["max_sector_weight", "max_sector_deviation", "style_exposure_limit"])
+def test_risk_limit_requires_evidence(tmp_path: Path, key: str) -> None:
+    policy = compile_policy(
+        {
+            "schema_version": "portfolio_policy/1.0",
+            "decision_level": "STOCK_TARGET",
+            "constraints": {key: 0.1, "default_max_position_weight": 0.4},
+        }
+    )
+    with pytest.raises(SolverFailure, match="matrix"):
+        StockTargetModel().optimize(_make_ctx(tmp_path), _make_st_inputs(), policy)
+
+    ps = _write_yaml(tmp_path / "state.yaml", {"nav": 1e6, "cash": 1e6, "holdings": []})
+    rs = _write_yaml(tmp_path / "restrictions.yaml", {"account": {}, "per_symbol": []})
+    rm = tmp_path / "risk.json"
+    for ext in (None, {}, {"sector_matrix": [], "style_matrix": [[]]}):
+        if ext is not None:
+            rm.write_text(json.dumps({"symbols": ["S1"], "exposures": [[1.0]], "extensions": ext}))
+        audit = independent_audit_stock_target(
+            rows=({"symbol": "S1", "target_weight": 0.13, "current_weight": 0.0},),
+            portfolio_state_path=ps,
+            restrictions_path=rs,
+            policy=policy.extension,
+            tolerance=1e-6,
+            risk_model_path=rm if ext is not None else None,
+        )
+        assert not audit.passed
+        assert any("RISK_MODEL" in v or "MATRIX" in v for v in audit.violations)

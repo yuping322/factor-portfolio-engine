@@ -167,9 +167,29 @@ def _audit_risk_envelope(
                 style_matrix = exposures[:, sty_cols]
                 style_names = tuple(factor_names[idx] for idx in sty_cols)
 
+    needs_sector = policy.max_sector_weight is not None or policy.max_sector_deviation is not None
+    if not symbols or len(set(symbols)) != len(symbols) or set(weights_by_symbol) - set(symbols):
+        violations.append("INVALID_RISK_MODEL")
+        return
+    if needs_sector and sector_matrix is None:
+        violations.append("MISSING_SECTOR_MATRIX")
+    if policy.style_exposure_limit is not None and style_matrix is None:
+        violations.append("MISSING_STYLE_MATRIX")
+    if policy.max_sector_deviation is not None or benchmark_weights is not None:
+        benchmark = np.asarray(benchmark_weights, dtype=float)
+        if benchmark.shape != (len(symbols),) or not np.isfinite(benchmark).all():
+            violations.append("INVALID_RISK_MODEL")
+            return
+
     if sector_matrix is not None:
         sec_mat = np.asarray(sector_matrix, dtype=float)
-        if sec_mat.ndim == 2 and sec_mat.shape[1] == len(symbols) and np.isfinite(sec_mat).all():
+        if (
+            sec_mat.ndim == 2
+            and sec_mat.shape[1] == len(symbols)
+            and np.isfinite(sec_mat).all()
+            and (not needs_sector or (np.all(sec_mat >= 0) and np.all(np.any(sec_mat > 0, axis=0))))
+            and (sector_names is None or len(sector_names) == sec_mat.shape[0])
+        ):
             sec_names = (
                 tuple(sector_names)
                 if sector_names is not None
@@ -190,7 +210,13 @@ def _audit_risk_envelope(
 
     if style_matrix is not None and policy.style_exposure_limit is not None:
         sty_mat = np.asarray(style_matrix, dtype=float)
-        if sty_mat.ndim == 2 and sty_mat.shape[0] == len(symbols) and np.isfinite(sty_mat).all():
+        if (
+            sty_mat.ndim == 2
+            and sty_mat.shape[0] == len(symbols)
+            and sty_mat.shape[1] > 0
+            and np.isfinite(sty_mat).all()
+            and (style_names is None or len(style_names) == sty_mat.shape[1])
+        ):
             sty_names = (
                 tuple(style_names)
                 if style_names is not None
@@ -374,13 +400,21 @@ def independent_audit_stock_target(
             violations.append("TURNOVER_EXCEEDED")
 
     if risk_model_path is not None:
-        _audit_risk_envelope(
-            risk_model_path=risk_model_path,
-            weights_by_symbol=weights_by_symbol,
-            policy=policy,
-            tolerance=tolerance,
-            violations=violations,
-        )
+        try:
+            _audit_risk_envelope(
+                risk_model_path=risk_model_path,
+                weights_by_symbol=weights_by_symbol,
+                policy=policy,
+                tolerance=tolerance,
+                violations=violations,
+            )
+        except (TypeError, ValueError, IndexError, OverflowError):
+            violations.append("INVALID_RISK_MODEL")
+    elif any(
+        x is not None
+        for x in (policy.max_sector_weight, policy.max_sector_deviation, policy.style_exposure_limit)
+    ):
+        violations.append("MISSING_RISK_MODEL")
 
     return AuditResult(
         status="PASS" if not violations else "AUDIT_FAILED",
