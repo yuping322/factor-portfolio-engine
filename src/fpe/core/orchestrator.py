@@ -168,11 +168,17 @@ def prepare(run_spec_path: Path) -> PreparedRun:
     )
 
 
-def _run_independent_audit(prepared: PreparedRun, solution: DecisionSolution) -> AuditResult | None:
+def _run_independent_audit(
+    prepared: PreparedRun,
+    solution: DecisionSolution,
+    *,
+    stage_policy: CompiledPolicy | None = None,
+) -> AuditResult | None:
     """The actual publish gate (W-X-4/W-P3-8), distinct from the Pack's own
     DecisionModel.audit(). Dispatches by decision_level; a Pack with no
     independent auditor wired here simply gets no independent gate (only
     its own self-audit applies)."""
+    active_policy = stage_policy if stage_policy is not None else prepared.policy
     if prepared.spec.context.decision_level is DecisionLevel.STRATEGY_BUDGET:
         ref = prepared.spec.inputs.get("strategy_returns")
         if ref is None or not isinstance(prepared.loaded.get("strategy_returns"), ShortAlphaStrategyInputs):
@@ -192,8 +198,8 @@ def _run_independent_audit(prepared: PreparedRun, solution: DecisionSolution) ->
             allocations=tuple(allocations),
             bundle_dir=ref.paths["bundle"],
             role_evidence_path=ref.paths["role_evidence"],
-            policy=prepared.policy.extension,
-            tolerance=prepared.policy.audit_tolerance.absolute,
+            policy=active_policy.extension,
+            tolerance=active_policy.audit_tolerance.absolute,
             runtime_context_path=(context_ref.primary_path if context_ref is not None else None),
         )
     if prepared.spec.context.decision_level is DecisionLevel.STOCK_TARGET:
@@ -204,12 +210,16 @@ def _run_independent_audit(prepared: PreparedRun, solution: DecisionSolution) ->
         rows = solution.decision_payload().get("rows")
         if rows is None:
             return None
+        risk_ref = prepared.spec.inputs.get("risk_model")
+        cost_ref = prepared.spec.inputs.get("cost_model")
         return independent_audit_stock_target(
             rows=tuple(rows),
             portfolio_state_path=portfolio_ref.primary_path,
             restrictions_path=restrictions_ref.primary_path,
-            policy=prepared.policy.extension,
-            tolerance=prepared.policy.audit_tolerance.absolute,
+            policy=active_policy.extension,
+            tolerance=active_policy.audit_tolerance.absolute,
+            risk_model_path=(risk_ref.primary_path if risk_ref is not None else None),
+            cost_model_path=(cost_ref.primary_path if cost_ref is not None else None),
         )
     return None
 
@@ -248,7 +258,7 @@ def _solve_with_fallback_ladder(
             )
             continue
 
-        independent_result = _run_independent_audit(prepared, solution)
+        independent_result = _run_independent_audit(prepared, solution, stage_policy=stage_policy)
         if independent_result is not None and not independent_result.passed:
             last_error = f"independent audit failed: {independent_result.violations}"
             diagnostics.append(

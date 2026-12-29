@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any, Mapping
 
 import numpy as np
+from quant_core.risk.covariance import project_psd
 
 from fpe.core.contracts import (
     AuditResult,
@@ -812,11 +813,14 @@ class StockTargetModel:
         cancel_suggestions = suggest_cancellations(portfolio_state, target_deltas)
 
         expected_alpha = float(data.alpha @ weights)
-        factor_exposure = data.exposures.T @ weights
-        risk_variance = float(
-            factor_exposure @ data.factor_covariance @ factor_exposure
-            + np.sum(data.specific_variance * weights**2)
-        )
+        n_factors = data.exposures.shape[1] if data.exposures.ndim == 2 else 0
+        if n_factors > 0:
+            factor_cov = project_psd(np.asarray(data.factor_covariance, dtype=float))
+            factor_exposure = data.exposures.T @ weights
+            factor_var = float(factor_exposure @ factor_cov @ factor_exposure)
+        else:
+            factor_var = 0.0
+        risk_variance = factor_var + float(np.sum(data.specific_variance * weights**2))
         cash_weight = quantize_float(max(0.0, 1.0 - float(weights.sum())), precision)
 
         diagnostics = tuple(
@@ -843,6 +847,9 @@ class StockTargetModel:
                 "status": outcome.status,
                 "iterations": outcome.iterations,
                 "universe_size": len(universe),
+                "covariance_psd_projected": outcome.covariance_psd_projected,
+                "covariance_asymmetry_max": outcome.covariance_asymmetry_max,
+                "covariance_min_eigenvalue_raw": outcome.covariance_min_eigenvalue_raw,
             },
             audit=audit,
             diagnostics=diagnostics,
@@ -869,7 +876,7 @@ class StockTargetModel:
         )
         universe = risk_model.symbols
         composite_by_symbol = {row.symbol: row for row in composite if row.symbol in universe}
-        alpha_pos_caps, alpha_adv_caps = _alpha_symbol_limits(alpha_rows, applicability)
+        alpha_pos_caps, alpha_adv_caps = _alpha_symbol_limits(alpha_rows, applicability, release_set)
         data = _build_problem_data(
             universe=universe,
             composite_rows=composite_by_symbol,
@@ -936,7 +943,7 @@ class StockTargetModel:
             correlation_inflation=stock_policy.correlation_inflation,
         )
         composite_by_symbol = {row.symbol: row for row in composite if row.symbol in universe}
-        alpha_pos_caps, alpha_adv_caps = _alpha_symbol_limits(alpha_rows, applicability)
+        alpha_pos_caps, alpha_adv_caps = _alpha_symbol_limits(alpha_rows, applicability, release_set)
         data = _build_problem_data(
             universe=universe,
             composite_rows=composite_by_symbol,
@@ -997,12 +1004,15 @@ class StockTargetModel:
             [composite_by_symbol[s].composite_return if s in composite_by_symbol else 0.0 for s in universe]
         )
         exposures = np.asarray(risk_model.exposures, dtype=float)
-        factor_covariance = np.asarray(risk_model.factor_covariance, dtype=float)
         specific_variance = np.asarray(risk_model.specific_variance, dtype=float)
-        factor_exposure = exposures.T @ weights
-        risk_variance = float(
-            factor_exposure @ factor_covariance @ factor_exposure + np.sum(specific_variance * weights**2)
-        )
+        n_factors = exposures.shape[1] if exposures.ndim == 2 else 0
+        if n_factors > 0:
+            factor_covariance = project_psd(np.asarray(risk_model.factor_covariance, dtype=float))
+            factor_exposure = exposures.T @ weights
+            factor_var = float(factor_exposure @ factor_covariance @ factor_exposure)
+        else:
+            factor_var = 0.0
+        risk_variance = factor_var + float(np.sum(specific_variance * weights**2))
         audit = _self_audit(weights, data, tolerance=policy.audit_tolerance.absolute)
 
         return StockTargetSolution(

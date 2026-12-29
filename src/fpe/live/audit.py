@@ -4,7 +4,12 @@ import math
 from pathlib import Path
 from typing import Any, Mapping
 
+import numpy as np
+
 from fpe.core.contracts import AuditResult
+from fpe.core.errors import ContractError
+from fpe.core.json_io import loads_strict_json
+from fpe.core.numerics import require_strict_bool
 from fpe.core.policy import StockTargetPolicy
 from fpe.core.yaml_io import load_yaml_mapping
 
@@ -20,7 +25,7 @@ def _finite_float(value: Any, name: str) -> float:
 
 def _independent_effective_weights(
     portfolio_raw: Mapping[str, Any],
-) -> tuple[dict[str, float], dict[str, float]]:
+) -> tuple[float, dict[str, float], dict[str, float]]:
     if "nav" not in portfolio_raw:
         raise ValueError("portfolio_state missing nav")
     nav = _finite_float(portfolio_raw["nav"], "nav")
@@ -87,7 +92,121 @@ def _independent_effective_weights(
         if price > 0.0:
             effective[sym] = (qty + pnet) * price * mult / nav
             sellable[sym] = max(0.0, sell_qty + pnet) * price * mult / nav
-    return effective, sellable
+    return nav, effective, sellable
+
+
+def _independent_cost_adv(cost_model_path: Path) -> tuple[dict[str, float], float | None]:
+    raw = load_yaml_mapping(cost_model_path)
+    raw_per_symbol = raw.get("per_symbol") or []
+    if not isinstance(raw_per_symbol, list):
+        raise ValueError("cost_model.per_symbol must be a list")
+    per_symbol_adv: dict[str, float] = {}
+    for item in raw_per_symbol:
+        if not isinstance(item, Mapping) or "symbol" not in item or "adv_currency" not in item:
+            raise ValueError("cost_model.per_symbol entry missing symbol or adv_currency")
+        adv = _finite_float(item["adv_currency"], f"cost_model[{item['symbol']}].adv_currency")
+        if adv <= 0.0:
+            raise ValueError(f"cost_model[{item['symbol']}].adv_currency must be positive")
+        per_symbol_adv[str(item["symbol"])] = adv
+    default_adv: float | None = None
+    default_raw = raw.get("default_params")
+    if default_raw is not None:
+        if not isinstance(default_raw, Mapping) or "adv_currency" not in default_raw:
+            raise ValueError("cost_model.default_params missing adv_currency")
+        default_adv = _finite_float(default_raw["adv_currency"], "cost_model.default_params.adv_currency")
+        if default_adv <= 0.0:
+            raise ValueError("cost_model.default_params.adv_currency must be positive")
+    return per_symbol_adv, default_adv
+
+
+def _audit_risk_envelope(
+    *,
+    risk_model_path: Path,
+    weights_by_symbol: Mapping[str, float],
+    policy: StockTargetPolicy,
+    tolerance: float,
+    violations: list[str],
+) -> None:
+    if (
+        policy.max_sector_weight is None
+        and policy.max_sector_deviation is None
+        and policy.style_exposure_limit is None
+    ):
+        return
+    try:
+        raw = loads_strict_json(risk_model_path.read_text(encoding="utf-8"))
+        symbols = tuple(str(s) for s in raw["symbols"])
+        exposures = np.asarray(raw["exposures"], dtype=float)
+        factor_names = tuple(str(f) for f in raw.get("factor_names") or ())
+        factor_categories = tuple(str(c) for c in raw.get("factor_categories") or ())
+        extensions = raw.get("extensions") or {}
+        if not isinstance(extensions, Mapping):
+            raise ValueError("risk_model.extensions must be a mapping")
+    except (OSError, KeyError, TypeError, ValueError):
+        violations.append("INVALID_RISK_MODEL")
+        return
+
+    weights = np.asarray([weights_by_symbol.get(sym, 0.0) for sym in symbols], dtype=float)
+    sector_matrix = extensions.get("sector_matrix")
+    sector_names = extensions.get("sector_names")
+    style_matrix = extensions.get("style_matrix")
+    style_names = extensions.get("style_names")
+    benchmark_weights = extensions.get("benchmark_weights")
+
+    if len(factor_categories) == len(factor_names):
+        if sector_matrix is None:
+            sec_cols = [
+                idx for idx, cat in enumerate(factor_categories) if cat.lower() in ("sector", "industry")
+            ]
+            if sec_cols:
+                sector_matrix = exposures[:, sec_cols].T
+                sector_names = tuple(factor_names[idx] for idx in sec_cols)
+        if style_matrix is None:
+            sty_cols = [idx for idx, cat in enumerate(factor_categories) if cat.lower() == "style"]
+            if sty_cols:
+                style_matrix = exposures[:, sty_cols]
+                style_names = tuple(factor_names[idx] for idx in sty_cols)
+
+    if sector_matrix is not None:
+        sec_mat = np.asarray(sector_matrix, dtype=float)
+        if sec_mat.ndim == 2 and sec_mat.shape[1] == len(symbols) and np.isfinite(sec_mat).all():
+            sec_names = (
+                tuple(sector_names)
+                if sector_names is not None
+                else tuple(f"sector_{i}" for i in range(sec_mat.shape[0]))
+            )
+            if policy.max_sector_weight is not None:
+                sec_weights = sec_mat @ weights
+                for idx in np.where(sec_weights > policy.max_sector_weight + tolerance)[0]:
+                    violations.append(f"SECTOR_CAP_EXCEEDED:{sec_names[int(idx)]}")
+            if policy.max_sector_deviation is not None and benchmark_weights is not None:
+                bench = np.asarray(benchmark_weights, dtype=float)
+                if bench.shape == (len(symbols),) and np.isfinite(bench).all():
+                    sec_dev = np.abs(sec_mat @ (weights - bench))
+                    for idx in np.where(sec_dev > policy.max_sector_deviation + tolerance)[0]:
+                        violations.append(f"SECTOR_DEV_EXCEEDED:{sec_names[int(idx)]}")
+        else:
+            violations.append("INVALID_RISK_MODEL")
+
+    if style_matrix is not None and policy.style_exposure_limit is not None:
+        sty_mat = np.asarray(style_matrix, dtype=float)
+        if sty_mat.ndim == 2 and sty_mat.shape[0] == len(symbols) and np.isfinite(sty_mat).all():
+            sty_names = (
+                tuple(style_names)
+                if style_names is not None
+                else tuple(f"style_{i}" for i in range(sty_mat.shape[1]))
+            )
+            if benchmark_weights is not None:
+                bench = np.asarray(benchmark_weights, dtype=float)
+                style_exp = (
+                    sty_mat.T @ (weights - bench) if bench.shape == (len(symbols),) else sty_mat.T @ weights
+                )
+            else:
+                style_exp = sty_mat.T @ weights
+            for idx in np.where(np.abs(style_exp) > policy.style_exposure_limit + tolerance)[0]:
+                violations.append(f"STYLE_EXPOSURE_EXCEEDED:{sty_names[int(idx)]}")
+        else:
+            violations.append("INVALID_RISK_MODEL")
 
 
 def independent_audit_stock_target(
@@ -97,13 +216,16 @@ def independent_audit_stock_target(
     restrictions_path: Path,
     policy: StockTargetPolicy,
     tolerance: float,
+    risk_model_path: Path | None = None,
+    cost_model_path: Path | None = None,
 ) -> AuditResult:
     """Re-derives STOCK_TARGET's hard constraints independently from raw
-    input files (portfolio_state.yaml, restrictions.yaml) and re-checks the
-    published rows against them without trusting Pack internals."""
+    input files (portfolio_state.yaml, restrictions.yaml, and optional
+    risk_model.json / cost_model.yaml) and re-checks the published rows
+    against them without trusting Pack internals."""
     portfolio_raw = load_yaml_mapping(portfolio_state_path)
     try:
-        effective_weights, sellable_weights = _independent_effective_weights(portfolio_raw)
+        nav, effective_weights, sellable_weights = _independent_effective_weights(portfolio_raw)
     except (TypeError, ValueError, KeyError) as exc:
         return AuditResult(
             status="AUDIT_FAILED",
@@ -139,18 +261,31 @@ def independent_audit_stock_target(
         max_net = _finite_float(account.get("max_net", 1.0), "account.max_net")
         restrictions_min_cash = _finite_float(account.get("min_cash", 0.0), "account.min_cash")
         max_turnover = _finite_float(account.get("max_turnover", 2.0), "account.max_turnover")
+        max_participation_rate = _finite_float(
+            account.get("max_participation_rate", 0.1), "account.max_participation_rate"
+        )
         bounds_valid = True
     except (TypeError, ValueError):
         max_gross = 1.0
         max_net = 1.0
         restrictions_min_cash = 0.0
         max_turnover = 2.0
+        max_participation_rate = 0.1
         bounds_valid = False
         violations.append("INVALID_RESTRICTIONS_BOUNDS")
+
+    per_symbol_adv: dict[str, float] | None = None
+    default_adv: float | None = None
+    if cost_model_path is not None:
+        try:
+            per_symbol_adv, default_adv = _independent_cost_adv(cost_model_path)
+        except (OSError, TypeError, ValueError, KeyError):
+            violations.append("INVALID_COST_MODEL")
 
     total = 0.0
     turnover_total = 0.0
     seen_symbols: set[str] = set()
+    weights_by_symbol: dict[str, float] = {}
 
     for row in rows:
         symbol = str(row["symbol"])
@@ -165,12 +300,14 @@ def independent_audit_stock_target(
         if not math.isfinite(reported_current):
             violations.append(f"CURRENT_WEIGHT_MISMATCH:{symbol}")
             continue
+        weights_by_symbol[symbol] = weight
         current = effective_weights.get(symbol, 0.0)
         if abs(reported_current - current) > tolerance:
             violations.append(f"CURRENT_WEIGHT_MISMATCH:{symbol}")
 
         total += weight
-        turnover_total += abs(weight - current)
+        sym_turnover = abs(weight - current)
+        turnover_total += sym_turnover
 
         if weight < -tolerance:
             violations.append(f"NEGATIVE_WEIGHT:{symbol}")
@@ -183,16 +320,39 @@ def independent_audit_stock_target(
             violations.append(f"OVERSOLD_BEYOND_SELLABLE:{symbol}")
 
         restriction = per_symbol.get(symbol, {})
-        buy_allowed = not (
-            bool(restriction.get("no_buy"))
-            or bool(restriction.get("halted"))
-            or bool(restriction.get("limit_up"))
-        )
-        sell_allowed = not (
-            bool(restriction.get("no_sell"))
-            or bool(restriction.get("halted"))
-            or bool(restriction.get("limit_down"))
-        )
+        try:
+            no_buy = require_strict_bool(
+                restriction.get("no_buy", False), field=f"restrictions[{symbol}].no_buy"
+            )
+            no_sell = require_strict_bool(
+                restriction.get("no_sell", False), field=f"restrictions[{symbol}].no_sell"
+            )
+            halted = require_strict_bool(
+                restriction.get("halted", False), field=f"restrictions[{symbol}].halted"
+            )
+            limit_up = require_strict_bool(
+                restriction.get("limit_up", False), field=f"restrictions[{symbol}].limit_up"
+            )
+            limit_down = require_strict_bool(
+                restriction.get("limit_down", False), field=f"restrictions[{symbol}].limit_down"
+            )
+        except (ContractError, ValueError, TypeError, KeyError):
+            violations.append(f"INVALID_RESTRICTIONS_BOUNDS:{symbol}")
+            continue
+
+        buy_allowed = not (no_buy or halted or limit_up)
+        sell_allowed = not (no_sell or halted or limit_down)
+        if per_symbol_adv is not None and bounds_valid:
+            adv = per_symbol_adv.get(symbol, default_adv)
+            if adv is None:
+                buy_allowed = False
+                sell_allowed = False
+                part_cap = 0.0
+            else:
+                part_cap = max_participation_rate * max(adv, 1.0) / nav
+            if sym_turnover > part_cap + tolerance:
+                violations.append(f"PARTICIPATION_CAP_EXCEEDED:{symbol}")
+
         buy_amount = max(weight - current, 0.0)
         if not buy_allowed and buy_amount > tolerance:
             violations.append(f"BUY_NOT_ALLOWED:{symbol}")
@@ -212,6 +372,15 @@ def independent_audit_stock_target(
             violations.append("TOTAL_ALLOCATION_EXCEEDED")
         if turnover_total > max_turnover + tolerance:
             violations.append("TURNOVER_EXCEEDED")
+
+    if risk_model_path is not None:
+        _audit_risk_envelope(
+            risk_model_path=risk_model_path,
+            weights_by_symbol=weights_by_symbol,
+            policy=policy,
+            tolerance=tolerance,
+            violations=violations,
+        )
 
     return AuditResult(
         status="PASS" if not violations else "AUDIT_FAILED",

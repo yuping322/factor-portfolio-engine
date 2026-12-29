@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from quant_core.risk.covariance import project_psd
 
 from fpe.core.policy import StockTargetPolicy
 from fpe.live.solver import StockTargetProblemData
@@ -17,8 +18,14 @@ def decompose_stock_target_objective(
     zero" has a traceable answer (Alpha insufficient / risk penalty /
     cost / constraint) rather than only a final number.
     """
-    factor_exposure = data.exposures.T @ weights
-    factor_risk = float(factor_exposure @ data.factor_covariance @ factor_exposure)
+    exposures = np.asarray(data.exposures, dtype=float)
+    n_factors = exposures.shape[1] if exposures.ndim == 2 else 0
+    if n_factors > 0:
+        factor_cov = project_psd(np.asarray(data.factor_covariance, dtype=float))
+        factor_exposure = exposures.T @ weights
+        factor_risk = float(factor_exposure @ factor_cov @ factor_exposure)
+    else:
+        factor_risk = 0.0
     specific_risk = float(np.sum(data.specific_variance * weights**2))
     turnover = np.abs(weights - data.current)
     linear_cost = float(data.linear_cost @ turnover)

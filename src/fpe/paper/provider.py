@@ -304,7 +304,13 @@ class ShortAlphaStrategyInputsProvider:
             source_version="1.0",
             as_of=known_at,
             known_at=known_at,
-            valid_until=None,
+            valid_until=(
+                parse_iso_datetime(
+                    raw["valid_until"], field="role evidence valid_until", error_cls=ContractError
+                )
+                if raw.get("valid_until") is not None
+                else None
+            ),
             sha256=sha256_json(combined),
         )
 

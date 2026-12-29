@@ -859,6 +859,7 @@ class StrategyBudgetModel:
                                 float(quantized_weights[idx]) + steps * precision, precision
                             )
                             shortfall = floor - _role_sum(role_name)
+        quantized_weights[quantized_weights <= budget_policy.selection_epsilon] = 0.0
         best = replace(best, weights=quantized_weights)
 
         audit = _audit(dataset, best.included_ids, best.weights, budget_policy, effective_caps=effective_caps)

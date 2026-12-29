@@ -50,7 +50,11 @@ class RiskModelProvider:
             source_version="1.0",
             as_of=_parse_datetime(raw.get("as_of"), "risk_model.as_of"),
             known_at=_parse_datetime(raw.get("known_at"), "risk_model.known_at"),
-            valid_until=None,
+            valid_until=(
+                _parse_datetime(raw["valid_until"], "risk_model.valid_until")
+                if raw.get("valid_until") is not None
+                else None
+            ),
             sha256=sha256_file(path),
         )
 

@@ -150,6 +150,32 @@ def independent_audit_strategy_budget(
     if any(count > 1 for count in family_positive.values()):
         violations.append("FAMILY_EXCLUSIVITY_VIOLATED")
 
+    if policy.max_strategy_annual_vol_budget is not None and total > policy.selection_epsilon:
+        pnl_path = bundle_dir / "standalone_strategy_daily_pnl.parquet"
+        if pnl_path.is_file():
+            try:
+                import numpy as np
+                import pandas as pd
+
+                frame: Any = pd.read_parquet(pnl_path)
+                if policy.scenario_id is not None and "scenario_id" in frame.columns:
+                    frame = frame[frame["scenario_id"].astype(str) == str(policy.scenario_id)]
+                for row in allocations:
+                    sid = str(row["strategy_id"])
+                    weight = float(row["allocation"])
+                    if not math.isfinite(weight) or weight <= policy.selection_epsilon:
+                        continue
+                    raw_col = frame.loc[frame["strategy_id"].astype(str) == sid, policy.return_column]
+                    vals = np.asarray(pd.to_numeric(raw_col, errors="coerce"), dtype=float)
+                    vals = vals[np.isfinite(vals)]
+                    if vals.size >= 2:
+                        daily_var = float(np.var(vals, ddof=1))
+                        ann_vol = math.sqrt(max(daily_var, 0.0) * float(policy.annualization))
+                        if weight * ann_vol > policy.max_strategy_annual_vol_budget + max(tolerance, 1e-5):
+                            violations.append(f"VOL_BUDGET_EXCEEDED:{sid}")
+            except (OSError, ValueError, TypeError, KeyError):
+                violations.append("VOL_BUDGET_AUDIT_ERROR")
+
     detail: dict[str, Any] = {
         "schema_version": "constraint_audit/1.0",
         "total_allocation": total,

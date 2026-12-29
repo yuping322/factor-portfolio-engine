@@ -129,7 +129,11 @@ class StrategyReleaseProvider:
             source_version=str(raw.get("source_version", "1.0")),
             as_of=known_at,
             known_at=known_at,
-            valid_until=None,
+            valid_until=(
+                _parse_datetime(raw["valid_until"], "strategy_release.valid_until")
+                if raw.get("valid_until") is not None
+                else None
+            ),
             sha256=sha256_file(path),
         )
 

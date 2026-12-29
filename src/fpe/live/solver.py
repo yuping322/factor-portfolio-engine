@@ -70,6 +70,9 @@ class SolveOutcome:
     solver_name: str
     iterations: int | None
     dual_values: Mapping[str, Any]
+    covariance_psd_projected: bool = False
+    covariance_asymmetry_max: float = 0.0
+    covariance_min_eigenvalue_raw: float = 0.0
 
 
 def _broadcast_bound(bound: float | np.ndarray, size: int, name: str) -> np.ndarray:
@@ -146,8 +149,16 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
     u_plus = cp.Variable(n, nonneg=True)
     u_minus = cp.Variable(n, nonneg=True)
 
+    cov_psd_projected = False
+    cov_asym_max = 0.0
+    cov_min_eig_raw = 0.0
     if n_factors > 0:
-        factor_covariance = project_psd(np.asarray(data.factor_covariance, dtype=float))
+        raw_cov = np.asarray(data.factor_covariance, dtype=float)
+        cov_asym_max = float(np.max(np.abs(raw_cov - raw_cov.T)))
+        sym_cov = 0.5 * (raw_cov + raw_cov.T)
+        cov_min_eig_raw = float(np.linalg.eigvalsh(sym_cov).min())
+        cov_psd_projected = cov_asym_max > 1e-12 or cov_min_eig_raw < -1e-12
+        factor_covariance = project_psd(raw_cov)
         factor_exposure = exposures_arr.T @ x
         factor_risk = cp.quad_form(factor_exposure, cp.psd_wrap(factor_covariance))
     else:
@@ -336,6 +347,9 @@ def solve_stock_target(data: StockTargetProblemData, policy: StockTargetPolicy) 
         solver_name=policy.solver.backend,
         iterations=getattr(problem.solver_stats, "num_iters", None),
         dual_values=dual_values,
+        covariance_psd_projected=cov_psd_projected,
+        covariance_asymmetry_max=cov_asym_max,
+        covariance_min_eigenvalue_raw=cov_min_eig_raw,
     )
 
 

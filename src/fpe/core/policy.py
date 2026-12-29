@@ -583,13 +583,27 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
     constraints = dict(raw.get("constraints") or {})
     solver_raw = dict(raw.get("solver") or {})
 
-    decision_horizon_days = int(raw.get("decision_horizon_days", 5))
+    decision_horizon_days = require_strict_int(
+        raw.get("decision_horizon_days", 5), field="decision_horizon_days", error_cls=PolicyError
+    )
     if decision_horizon_days <= 0:
         raise PolicyError("decision_horizon_days must be positive")
-    risk_aversion = float(objective.get("risk_aversion", 4.0))
-    uncertainty_penalty = float(objective.get("uncertainty_penalty", 1.0))
-    turnover_penalty = float(objective.get("turnover_penalty", 0.0))
-    correlation_inflation = float(objective.get("correlation_inflation", 1.0))
+    risk_aversion = require_finite_float(
+        objective.get("risk_aversion", 4.0), field="objective.risk_aversion", error_cls=PolicyError
+    )
+    uncertainty_penalty = require_finite_float(
+        objective.get("uncertainty_penalty", 1.0),
+        field="objective.uncertainty_penalty",
+        error_cls=PolicyError,
+    )
+    turnover_penalty = require_finite_float(
+        objective.get("turnover_penalty", 0.0), field="objective.turnover_penalty", error_cls=PolicyError
+    )
+    correlation_inflation = require_finite_float(
+        objective.get("correlation_inflation", 1.0),
+        field="objective.correlation_inflation",
+        error_cls=PolicyError,
+    )
     for name, value in (
         ("risk_aversion", risk_aversion),
         ("uncertainty_penalty", uncertainty_penalty),
@@ -602,25 +616,45 @@ def compile_stock_target_policy(raw: Mapping[str, Any]) -> StockTargetPolicy:
             "correlation_inflation must be finite and >= 1.0 (it can only widen, never narrow, uncertainty)"
         )
 
-    min_cash = float(constraints.get("min_cash", 0.2))
-    default_max_position_weight = float(constraints.get("default_max_position_weight", 0.05))
+    min_cash = require_finite_float(
+        constraints.get("min_cash", 0.2), field="constraints.min_cash", error_cls=PolicyError
+    )
+    default_max_position_weight = require_finite_float(
+        constraints.get("default_max_position_weight", 0.05),
+        field="constraints.default_max_position_weight",
+        error_cls=PolicyError,
+    )
     if not 0.0 <= min_cash <= 1.0:
         raise PolicyError("min_cash must be in [0, 1]")
     if not 0.0 < default_max_position_weight <= 1.0:
         raise PolicyError("default_max_position_weight must be in (0, 1]")
 
     raw_max_sector = constraints.get("max_sector_weight")
-    max_sector_weight = float(raw_max_sector) if raw_max_sector is not None else None
+    max_sector_weight = (
+        require_finite_float(raw_max_sector, field="constraints.max_sector_weight", error_cls=PolicyError)
+        if raw_max_sector is not None
+        else None
+    )
     if max_sector_weight is not None and not 0.0 < max_sector_weight <= 1.0:
         raise PolicyError("max_sector_weight must be in (0, 1]")
 
     raw_max_sector_dev = constraints.get("max_sector_deviation")
-    max_sector_deviation = float(raw_max_sector_dev) if raw_max_sector_dev is not None else None
+    max_sector_deviation = (
+        require_finite_float(
+            raw_max_sector_dev, field="constraints.max_sector_deviation", error_cls=PolicyError
+        )
+        if raw_max_sector_dev is not None
+        else None
+    )
     if max_sector_deviation is not None and not 0.0 <= max_sector_deviation <= 1.0:
         raise PolicyError("max_sector_deviation must be in [0, 1]")
 
     raw_style_limit = constraints.get("style_exposure_limit")
-    style_exposure_limit = float(raw_style_limit) if raw_style_limit is not None else None
+    style_exposure_limit = (
+        require_finite_float(raw_style_limit, field="constraints.style_exposure_limit", error_cls=PolicyError)
+        if raw_style_limit is not None
+        else None
+    )
     if style_exposure_limit is not None and (
         not math.isfinite(style_exposure_limit) or style_exposure_limit < 0.0
     ):
