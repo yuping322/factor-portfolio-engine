@@ -81,8 +81,8 @@ def _load_role_evidence(path: Path, known_at_cutoff: datetime) -> dict[str, Role
         form = str(item.get("implementation_form", ""))
         if form not in {"STANDALONE", "OVERLAY", "TIMING"}:
             raise ContractError(f"unsupported implementation_form for {sid}: {form}")
-        evidence_id = str(item.get("evidence_id", ""))
-        if not evidence_id:
+        evidence_id = item.get("evidence_id")
+        if not isinstance(evidence_id, str) or not evidence_id.strip():
             raise ContractError(f"role evidence_id is required for {sid}")
         logic_status = str(item.get("logic_status", "NOT_TESTED"))
         empirical_status = str(item.get("empirical_status", "NOT_TESTED"))

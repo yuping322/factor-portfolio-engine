@@ -52,6 +52,8 @@ def independent_audit_strategy_budget(
     needs_context = policy.regime_scaling_enabled or policy.dynamic_feedback_enabled
     context_entries: dict[str, Mapping[str, Any]] = {}
     violations: list[str] = []
+    if len(roles) != len(role_raw.get("strategies", [])):
+        violations.append("INVALID_OR_DUPLICATE_ROLE_EVIDENCE")
     if needs_context:
         if runtime_context_path is None:
             violations.append("MISSING_RUNTIME_CONTEXT")
@@ -82,6 +84,30 @@ def independent_audit_strategy_budget(
 
         spec = specs.get(sid, {})
         role = roles.get(sid, {})
+        if weight > 0:
+            if sid not in specs:
+                violations.append(f"UNKNOWN_STRATEGY:{sid}")
+            version = spec.get("strategy_version")
+            if not isinstance(version, str) or not version.strip() or row.get("version") != version:
+                violations.append(f"STRATEGY_VERSION_MISMATCH:{sid}")
+            evidence = role.get("evidence_id")
+            if not isinstance(evidence, str) or not evidence.strip():
+                violations.append(f"MISSING_EVIDENCE_ID:{sid}")
+            qualified = role.get("qualified_functions")
+            intended = role.get("intended_functions")
+            if (
+                role_raw.get("schema_version") != "role_evidence_set/1.0"
+                or role.get("eligibility_state") != "ELIGIBLE"
+                or role.get("logic_status") != "PASS"
+                or role.get("empirical_status") != "PASS"
+                or role.get("implementation_form") != "STANDALONE"
+                or not isinstance(qualified, list)
+                or not qualified
+                or not isinstance(intended, list)
+                or any(fn not in ("RETURN", "PROTECTION", "DIVERSIFICATION", "EXECUTION") for fn in intended)
+                or any(fn not in intended for fn in qualified)
+            ):
+                violations.append(f"INELIGIBLE_STRATEGY:{sid}")
         card_ok, card_cap_val = _parse_optional_unit_bound(spec.get("max_portfolio_weight"))
         role_limits = role.get("limits") or {}
         if not isinstance(role_limits, Mapping):

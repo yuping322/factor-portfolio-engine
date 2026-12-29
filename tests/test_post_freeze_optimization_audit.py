@@ -960,3 +960,54 @@ def test_strategy_budget_publish_replay_repeat_and_staging_recovery(tmp_path: Pa
     snapshot_manifest.write_text(snapshot_manifest.read_text(encoding="utf-8") + " ", encoding="utf-8")
     with pytest.raises(ContractError):
         engine.replay("run_sb_audit", publish_root)
+
+
+def test_positive_allocations_require_eligible_versioned_evidence(tmp_path: Path) -> None:
+    from fpe.core.errors import ContractError
+    from fpe.paper.provider import _load_role_evidence
+
+    (tmp_path / "runtime_specs.json").write_text(
+        json.dumps({"schema_version": "runtime_specs/1.0", "specs": {"s": {"strategy_version": "v1"}}})
+    )
+    policy = compile_strategy_budget_policy(
+        {
+            "schema_version": "portfolio_policy/1.0",
+            "decision_level": "STRATEGY_BUDGET",
+            "constraints": {"min_cash": 0.2, "max_total_allocation": 0.8, "default_max_strategy_weight": 0.5},
+        }
+    )
+
+    def check(sid: str = "s", version: str = "v1", **changes: object) -> tuple[str, ...]:
+        row = {
+            "strategy_id": "s",
+            "eligibility_state": "ELIGIBLE",
+            "logic_status": "PASS",
+            "empirical_status": "PASS",
+            "implementation_form": "STANDALONE",
+            "qualified_functions": ["RETURN"],
+            "intended_functions": ["RETURN"],
+            "evidence_id": "e1",
+            **changes,
+        }
+        evidence = _write_yaml(
+            tmp_path / "roles.yaml",
+            {"schema_version": "role_evidence_set/1.0", "known_at": T0.isoformat(), "strategies": [row]},
+        )
+        return tuple(
+            independent_audit_strategy_budget(
+                allocations=({"strategy_id": sid, "version": version, "allocation": 0.1},),
+                bundle_dir=tmp_path,
+                role_evidence_path=evidence,
+                policy=policy,
+                tolerance=1e-8,
+            ).violations
+        )
+
+    assert not check()
+    assert "UNKNOWN_STRATEGY:x" in check(sid="x")
+    assert "STRATEGY_VERSION_MISMATCH:s" in check(version="v2")
+    assert "INELIGIBLE_STRATEGY:s" in check(eligibility_state="REJECTED")
+    for invalid in (None, " ", 12):
+        assert "MISSING_EVIDENCE_ID:s" in check(evidence_id=invalid)
+        with pytest.raises(ContractError, match="evidence_id"):
+            _load_role_evidence(tmp_path / "roles.yaml", T0)

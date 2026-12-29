@@ -50,11 +50,17 @@ def _role_evidence_path(tmp_path: Path) -> Path:
             "known_at": "2026-09-02T00:00:00+00:00",
             "strategies": [
                 {
-                    "strategy_id": "alpha_a",
-                    "qualified_functions": ["RETURN"],
-                    "limits": {"max_role_budget": 0.25},
-                },
-                {"strategy_id": "hedge_b", "qualified_functions": ["PROTECTION"], "limits": {}},
+                    "strategy_id": sid,
+                    "qualified_functions": [function],
+                    "intended_functions": [function],
+                    "limits": {"max_role_budget": 0.25} if sid == "alpha_a" else {},
+                    "logic_status": "PASS",
+                    "empirical_status": "PASS",
+                    "implementation_form": "STANDALONE",
+                    "eligibility_state": "ELIGIBLE",
+                    "evidence_id": sid,
+                }
+                for sid, function in (("alpha_a", "RETURN"), ("hedge_b", "PROTECTION"))
             ],
         },
     )
@@ -78,8 +84,8 @@ def _policy(**constraint_overrides):
 def test_independent_auditor_passes_a_conforming_allocation(bundle: Path) -> None:
     role_path = _role_evidence_path(bundle)
     allocations = (
-        {"strategy_id": "alpha_a", "allocation": 0.2, "selected": True},
-        {"strategy_id": "hedge_b", "allocation": 0.3, "selected": True},
+        {"strategy_id": "alpha_a", "version": "v1", "allocation": 0.2, "selected": True},
+        {"strategy_id": "hedge_b", "version": "v1", "allocation": 0.3, "selected": True},
     )
     result = independent_audit_strategy_budget(
         allocations=allocations,
@@ -97,7 +103,7 @@ def test_independent_auditor_catches_role_limit_exceeded_even_without_a_solver_r
     # alpha_a's role limit (max_role_budget) is 0.25; this allocation was never
     # produced by _solve_candidate/_audit at all — it simulates a tampered or
     # hand-authored release the independent auditor must catch on its own.
-    allocations = ({"strategy_id": "alpha_a", "allocation": 0.29, "selected": True},)
+    allocations = ({"strategy_id": "alpha_a", "version": "v1", "allocation": 0.29, "selected": True},)
     result = independent_audit_strategy_budget(
         allocations=allocations,
         bundle_dir=bundle / "bundle",
@@ -115,8 +121,8 @@ def test_independent_auditor_catches_total_allocation_exceeded(bundle: Path) -> 
     # 0.4 < 0.45); only the *sum* breaches a (tightened, for this test)
     # max_total_allocation of 0.5.
     allocations = (
-        {"strategy_id": "alpha_a", "allocation": 0.2, "selected": True},
-        {"strategy_id": "hedge_b", "allocation": 0.4, "selected": True},
+        {"strategy_id": "alpha_a", "version": "v1", "allocation": 0.2, "selected": True},
+        {"strategy_id": "hedge_b", "version": "v1", "allocation": 0.4, "selected": True},
     )
     result = independent_audit_strategy_budget(
         allocations=allocations,
@@ -131,7 +137,7 @@ def test_independent_auditor_catches_total_allocation_exceeded(bundle: Path) -> 
 
 def test_independent_auditor_catches_negative_weight(bundle: Path) -> None:
     role_path = _role_evidence_path(bundle)
-    allocations = ({"strategy_id": "alpha_a", "allocation": -0.01, "selected": True},)
+    allocations = ({"strategy_id": "alpha_a", "version": "v1", "allocation": -0.01, "selected": True},)
     result = independent_audit_strategy_budget(
         allocations=allocations,
         bundle_dir=bundle / "bundle",
