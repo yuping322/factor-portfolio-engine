@@ -122,7 +122,16 @@ def test_applicability_and_effective_caps_respect_strategy_card_and_approved_bou
         "offensive": StrategyRegimeArchetype.OFFENSIVE_HIGH_BETA,
         "panic": StrategyRegimeArchetype.PANIC_EVENT,
     }
-    app_map = compute_macro_applicability_map(regime=bear, releases=releases, archetypes=archetypes)
+    missing = compute_macro_applicability_map(regime=bear, releases=releases, archetypes=archetypes)
+    assert all(
+        result.factors.evidence_sample_size == 0 and result.value <= 0.3 for result in missing.values()
+    )
+    app_map = compute_macro_applicability_map(
+        regime=bear,
+        releases=releases,
+        archetypes=archetypes,
+        evidence_sample_sizes={sid: 100 for sid in releases},
+    )
     assert 0.0 < app_map["offensive"].value <= 0.80
     assert app_map["defensive"].value > app_map["offensive"].value
 

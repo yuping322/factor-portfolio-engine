@@ -46,13 +46,10 @@ _MIN_RISK_MODEL_COVERAGE_FOR_BLOCK = 0.5
 
 
 def _default_applicability_factors(alpha_rows: list[AlphaRow]) -> ApplicabilityFactors:
-    """MVP placeholder (implementation-plan.md batch 5 note): this repo has
-    no live MarketStateSnapshot data source, so regime_match and
-    evidence_strength cannot be computed from real market/evidence data
-    yet — they default to 1.0 (no penalty), and only live_calibration/
-    model_uncertainty are derived from the Alpha provider's own declared
-    confidence. Wiring a real market_context_v1 data source replaces this
-    function's body, not its callers."""
+    """Neutral multipliers are not evidence. Without a measured sample the
+    normal insufficient-evidence policy applies. Per-row confidence is
+    applied once, by the alpha compositor.
+    """
     has_signals = bool(alpha_rows)
     return ApplicabilityFactors(
         evidence_strength=1.0,
@@ -61,7 +58,7 @@ def _default_applicability_factors(alpha_rows: list[AlphaRow]) -> ApplicabilityF
         degradation=0.0,
         capacity_factor=1.0,
         model_uncertainty=0.0,
-        evidence_sample_size=100,
+        evidence_sample_size=0,
     )
 
 
@@ -93,6 +90,12 @@ def _compute_applicability_map(
             )
         results[strategy_id] = compute_applicability(release, factors)
     return results
+
+
+def _applicability_diagnostics(
+    results: Mapping[str, ApplicabilityResult],
+) -> tuple[Diagnostic, ...]:
+    return tuple(d for sid in sorted(results) for d in results[sid].diagnostics)
 
 
 def _alpha_symbol_limits(
@@ -827,7 +830,7 @@ class StockTargetModel:
         risk_variance = factor_var + float(np.sum(data.specific_variance * weights**2))
         cash_weight = quantize_float(max(0.0, 1.0 - float(weights.sum())), precision)
 
-        diagnostics = tuple(
+        diagnostics = _applicability_diagnostics(applicability) + tuple(
             make_diagnostic(
                 DiagnosticCode.ALPHA_EXTRAPOLATED,
                 component_id=_COMPONENT_ID,
@@ -1030,7 +1033,7 @@ class StockTargetModel:
             objective_value=0.0,
             solver_metadata={"fallback_objective": stage.objective, "fallback_factor": factor},
             audit=audit,
-            diagnostics=(),
+            diagnostics=_applicability_diagnostics(applicability),
         )
 
     def apply_stage_overrides(

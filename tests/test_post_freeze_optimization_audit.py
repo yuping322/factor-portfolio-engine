@@ -1041,3 +1041,22 @@ def test_risk_limit_requires_evidence(tmp_path: Path, key: str) -> None:
         )
         assert not audit.passed
         assert any("RISK_MODEL" in v or "MATRIX" in v for v in audit.violations)
+
+
+def test_missing_market_evidence_is_not_a_hundred_observations(tmp_path: Path) -> None:
+    from fpe.live.model import _compute_applicability_map
+
+    inputs = _make_st_inputs()
+    app = _compute_applicability_map(inputs.values["strategy_release"], inputs.values["alpha"])["strat_a"]
+    assert app.factors.evidence_sample_size == 0
+    assert app.label.value == "INSUFFICIENT_EVIDENCE"
+    assert app.value <= 0.3
+    policy = compile_policy(
+        {
+            "schema_version": "portfolio_policy/1.0",
+            "decision_level": "STOCK_TARGET",
+            "constraints": {"default_max_position_weight": 0.4},
+        }
+    )
+    solution = StockTargetModel().optimize(_make_ctx(tmp_path), inputs, policy)
+    assert any(d.code == "INSUFFICIENT_EVIDENCE" for d in solution.diagnostics)

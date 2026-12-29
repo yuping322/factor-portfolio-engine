@@ -90,12 +90,12 @@ sensitivity}.json` are not yet populated (see the implementation plan's P3/P4 no
 
 ## Current scope and target scope
 
-`STOCK_TARGET`'s applicability computation currently defaults `regime_match` and `evidence_strength` to
-1.0 — this repository has no live market-data ingestion, so those two factors cannot yet be derived from
-real state; only `live_calibration`/`model_uncertainty` come from the Alpha provider's own declared
-confidence. It is also long-only (no short positions) and does not model sector/style/beta constraints or
-lot-size rounding, which remains SAA's execution-projection responsibility per ADR-0001. There is no
-execution feedback loop yet (P4).
+`STOCK_TARGET` has no measured evidence sample feed. It records zero observations and
+reports `INSUFFICIENT_EVIDENCE` for runnable strategies. The existing 0.3 ceiling applies
+before clamping to the release's approved bounds. Neutral regime and evidence multipliers
+are placeholders. The compositor applies per-row confidence once. The macro controller
+requires an explicit sample count to clear the sample-size check. Sector and style limits
+require valid risk inputs. Lot rounding belongs to the execution layer.
 
 The planned system remains an offline/nearline decision engine rather than an order-management system:
 

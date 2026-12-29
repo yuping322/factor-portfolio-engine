@@ -35,6 +35,11 @@ def test_participation_cap_uses_adv_over_nav_not_raw_rate(tmp_path: Path) -> Non
     """A liquid stock (ADV=500M, NAV=10M, max_participation_rate=0.02 -> 100% NAV cap)
     must NOT be artificially capped at 2% of NAV."""
     run_spec = _build_scenario(tmp_path, run_id="bug-participation")
+    # Keep demand above 5% even under the missing-evidence discount so
+    # this remains a test of the participation constraint, not alpha size.
+    alpha = pd.read_parquet(tmp_path / "alpha.parquet")
+    alpha.loc[0, "expected_return"] = 0.08
+    alpha.to_parquet(tmp_path / "alpha.parquet", index=False)
     # Set max_participation_rate=0.02 and huge ADV=500M so liquidity cap is 1.0 of NAV
     rest = yaml.safe_load((tmp_path / "restrictions.yaml").read_text(encoding="utf-8"))
     rest["account"]["max_participation_rate"] = 0.02

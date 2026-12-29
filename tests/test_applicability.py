@@ -122,3 +122,11 @@ def test_untriggered_conditions_do_not_affect_result() -> None:
 def test_out_of_range_factor_raises() -> None:
     with pytest.raises(ContractError):
         compute_applicability(_release(), _factors(evidence_strength=1.5))
+
+
+@pytest.mark.parametrize("value", [-1, True, 1.5, float("nan"), "100"])
+def test_malformed_evidence_counts_are_rejected(value: object) -> None:
+    from fpe.core.errors import ContractError
+
+    with pytest.raises(ContractError, match="evidence_sample_size"):
+        compute_applicability(_release(), _factors(evidence_sample_size=value))

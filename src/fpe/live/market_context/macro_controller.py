@@ -298,7 +298,7 @@ def compute_macro_applicability_map(
             degradation=float(degs.get(sid, 0.0)),
             capacity_factor=1.0,
             model_uncertainty=0.0,
-            evidence_sample_size=int(samples.get(sid, 100)),
+            evidence_sample_size=samples.get(sid, 0),
             observed_metrics=dict(obs.get(sid, {})),
         )
         results[sid] = compute_applicability(release, factors)

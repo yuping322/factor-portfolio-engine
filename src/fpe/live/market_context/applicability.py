@@ -40,7 +40,7 @@ class ApplicabilityFactors:
     degradation: float
     capacity_factor: float
     model_uncertainty: float
-    evidence_sample_size: int = _DEFAULT_MIN_EVIDENCE_SAMPLE
+    evidence_sample_size: int = 0
     observed_metrics: Mapping[str, float] = field(default_factory=dict)
 
 
@@ -66,6 +66,8 @@ def compute_applicability(
     approved_bounds — FPE can lower a strategy's runtime strength but can
     never approve it beyond what governance already bounded (W-P2-5).
     """
+    if type(factors.evidence_sample_size) is not int or factors.evidence_sample_size < 0:
+        raise ContractError("evidence_sample_size must be a non-negative integer")
     if not release.is_runnable:
         return ApplicabilityResult(
             strategy_id=release.strategy_id,
